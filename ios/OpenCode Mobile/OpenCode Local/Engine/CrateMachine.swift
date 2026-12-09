@@ -157,7 +157,7 @@ final class CrateMachine {
 
     // MARK: - Configuration helpers
 
-    private func addConsole(to config: OpaquePointer) throws -> crate_status {
+    private func addConsole(to config: OpaquePointer) -> crate_status {
         // The callbacks are C functions: they cannot capture, so they get this object as their
         // context and hop to the main actor before touching any app state.
         let context = Unmanaged.passUnretained(self).toOpaque()
@@ -165,7 +165,7 @@ final class CrateMachine {
             size: MemoryLayout<crate_console_callbacks>.size,
             context: context,
             output: { context, _, bytes, length in
-                guard let context, let bytes, length > 0 else { return }
+                guard let context, length > 0, let bytes else { return }
                 let console = Unmanaged<CrateMachine>.fromOpaque(context).takeUnretainedValue()
                 console.received(bytes: bytes, length: length)
             },
@@ -175,7 +175,7 @@ final class CrateMachine {
         return crate_config_add_console(config, CRATE_CONSOLE_SERIAL, &callbacks, &index)
     }
 
-    private func addStateCallback(to config: OpaquePointer) throws -> crate_status {
+    private func addStateCallback(to config: OpaquePointer) -> crate_status {
         let context = Unmanaged.passUnretained(self).toOpaque()
         return crate_config_set_state_callback(config, { context, state, reason in
             guard let context else { return }

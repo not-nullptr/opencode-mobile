@@ -188,7 +188,7 @@ final class DistroInstaller {
 }
 
 /// Turns URLSession's download progress into a stage update on the main actor.
-private final class StageReporter: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+private nonisolated final class StageReporter: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private weak var installer: DistroInstaller?
     private let name: String
     private let total: Int64
