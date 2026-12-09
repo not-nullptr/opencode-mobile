@@ -14,6 +14,12 @@
 		<key>UIColorName</key>
 		<string>LaunchBackground</string>
 	</dict>
+	<!-- The app's Documents directory holds the launch log and each machine's disk. Visible in Files so
+	     a launch that goes wrong can be read off the device instead of guessed at. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<!-- An audio session that plays silence keeps the process (and so the guest) alive when the app
 	     is not on screen. Turned off in Settings, deliberately app-store-hostile otherwise. -->
 	<key>UIBackgroundModes</key>
