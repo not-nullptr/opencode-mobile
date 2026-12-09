@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Security
 
 /// One installed local machine: the distro it came from, the budgets it boots with, and where its

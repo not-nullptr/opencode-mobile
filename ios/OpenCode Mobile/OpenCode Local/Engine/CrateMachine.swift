@@ -64,7 +64,7 @@ final class CrateMachine {
     /// through the main actor.
     nonisolated(unsafe) private let decoder = GuestConsoleDecoder()
     /// Console output arrives on the guest CPU threads, which may be several at once.
-    nonisolated(unsafe) private let consoleLock = NSLock()
+    nonisolated private let consoleLock = NSLock()
     private let onMarker: MarkerHandler
     private let onLog: LogHandler
     /// Console text kept for the machine view, bounded: the kernel's boot log alone is far more
