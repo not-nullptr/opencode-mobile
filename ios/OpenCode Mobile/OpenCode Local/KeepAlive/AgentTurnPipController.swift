@@ -6,7 +6,6 @@ import CoreText
 import Foundation
 import Observation
 import os
-import SwiftUI
 import UIKit
 
 /// Floats what the agent is doing in a Picture in Picture window.
@@ -314,10 +313,12 @@ extension AgentTurnPipController: AVPictureInPictureSampleBufferPlaybackDelegate
 /// Draws the window's one frame: the session's title, what the agent is doing, the last
 /// lines it produced, and whether the picture is live, as a 480 × 270 BGRA sample buffer.
 ///
-/// The colors and fonts are the app's design system (`OpenCodeColors`,
-/// `OpenCodeTypography`), so the window looks like the app it came from. Drawing happens on
-/// the main actor because that is where the theme resolves; a frame is small and is drawn
-/// at most four times a second.
+/// The type ramp is the store design system's (`OpenCodeTypography`), scaled up for a
+/// frame shown at roughly its drawn size. The colors are the platform's semantic ones: the
+/// store app's `OpenCodeColors` lives in a target this one does not compile yet, and a frame
+/// drawn from named roles (`title`, `lines`, `warning`) is a mechanical swap when it does.
+/// Drawing happens on the main actor; a frame is small and is drawn at most four times a
+/// second.
 enum AgentTurnPipFrame {
     /// The frame size in pixels: 16:9, the shape Picture in Picture floats.
     static let size = CGSize(width: 480, height: 270)
@@ -325,12 +326,13 @@ enum AgentTurnPipFrame {
     /// changes, not 30 times a second.
     static let timescale: CMTimeScale = 30
 
-    /// The type ramp, scaled up for a frame Picture in Picture shows at roughly its drawn
-    /// size. The design system's phone sizes are meant for text at arm's length.
-    private static let titleFont = OpenCodeTypography.Style.heading.uiFont(scale: 1.6, weight: .semibold)
-    private static let headlineFont = OpenCodeTypography.Style.bodySecondary.uiFont(scale: 1.4)
-    private static let lineFont = OpenCodeTypography.Style.code.uiFont(scale: 1.3)
-    private static let labelFont = OpenCodeTypography.Style.caption.uiFont(scale: 1.2, weight: .medium)
+    /// The type ramp at the size the window reads at: the design system's sizes and weights
+    /// (heading 16 semibold, body secondary 14, code 14 monospaced, caption 13 medium),
+    /// scaled up because Picture in Picture shows this frame at roughly its drawn width.
+    private static let titleFont = UIFont.systemFont(ofSize: 16 * 1.6, weight: .semibold)
+    private static let headlineFont = UIFont.systemFont(ofSize: 14 * 1.4)
+    private static let lineFont = UIFont.monospacedSystemFont(ofSize: 14 * 1.3, weight: .regular)
+    private static let labelFont = UIFont.systemFont(ofSize: 13 * 1.2, weight: .medium)
 
     /// The frame's text column, inside the leading bar.
     private static let inset: CGFloat = 24
@@ -509,26 +511,25 @@ enum AgentTurnPipFrame {
         }
     }
 
-    /// The design system's palette, resolved once for the window.
-    ///
-    /// Picture in Picture floats over other apps, so the frame always uses the dark palette:
-    /// a light card on someone else's screen would be the odd one out, and the session's
-    /// text is easier to read small on dark.
+    /// The window's colors: the platform's semantic ones, so they carry the system's
+    /// contrast and color-blind settings. Picture in Picture floats over other apps, so the
+    /// frame always resolves them for the dark palette: a light card on someone else's screen
+    /// would be the odd one out, and the session's text reads better small on dark.
     private struct Palette {
         private static let traits = UITraitCollection(userInterfaceStyle: .dark)
 
-        let background = Palette.color(OpenCodeColors.backgroundBase)
-        let title = Palette.color(OpenCodeColors.textStrong)
-        let detail = Palette.color(OpenCodeColors.textBase)
-        let lines = Palette.color(OpenCodeColors.textWeak)
-        let quiet = Palette.color(OpenCodeColors.textWeaker)
-        let interactive = Palette.color(OpenCodeColors.interactive)
-        let success = Palette.color(OpenCodeColors.success)
-        let warning = Palette.color(OpenCodeColors.warning)
-        let error = Palette.color(OpenCodeColors.error)
-        let border = Palette.color(OpenCodeColors.borderWeakBase)
+        let background = Palette.color(.systemBackground)
+        let title = Palette.color(.label)
+        let detail = Palette.color(.secondaryLabel)
+        let lines = Palette.color(.secondaryLabel)
+        let quiet = Palette.color(.tertiaryLabel)
+        let interactive = Palette.color(.tintColor)
+        let success = Palette.color(.systemGreen)
+        let warning = Palette.color(.systemOrange)
+        let error = Palette.color(.systemRed)
+        let border = Palette.color(.separator)
 
-        /// The leading bar's color: the phase at a glance, and the warning palette once the
+        /// The leading bar's color: the phase at a glance, and the warning color once the
         /// picture is stale, because that is the one thing the person should notice.
         func accent(for phase: AgentTurnSnapshot.Phase, stale: Bool) -> UIColor {
             if stale { return warning }
@@ -541,8 +542,8 @@ enum AgentTurnPipFrame {
             }
         }
 
-        private static func color(_ color: Color) -> UIColor {
-            UIColor(color).resolvedColor(with: traits)
+        private static func color(_ color: UIColor) -> UIColor {
+            color.resolvedColor(with: traits)
         }
     }
 }

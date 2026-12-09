@@ -24,6 +24,9 @@ final class LocalKeepAlive {
     @ObservationIgnored private let monitor = AgentTurnMonitor()
     @ObservationIgnored private let pip = AgentTurnPipController()
     @ObservationIgnored private var record: LocalMachineRecord?
+    /// Feeds the window the monitor's newest snapshot; the monitor has no way to reach the window
+    /// itself, and the two must not publish to each other.
+    @ObservationIgnored private var windowTicker: Task<Void, Never>?
 
     /// The window's controller, for the view that keeps its layer on screen.
     var pictureInPicture: AgentTurnPipController { pip }
@@ -45,6 +48,7 @@ final class LocalKeepAlive {
 
     func machineDidStop() {
         record = nil
+        stopWindowTicker()
         audio.stop()
         audioError = nil
         monitor.stop()
@@ -58,11 +62,27 @@ final class LocalKeepAlive {
         applyPictureInPicture(for: record)
     }
 
-    /// The monitor's newest snapshot, for the window. Called when the screen redraws, so the window
-    /// follows the agent without the monitor having to publish to two places.
-    func refreshWindow() {
+    /// Hands the window the monitor's newest snapshot, which is the only link between the two.
+    private func refreshWindow() {
         guard LocalPreferences.shared.showAgentInPictureInPicture else { return }
         pip.attach(monitor.snapshot)
+    }
+
+    private func startWindowTicker() {
+        windowTicker?.cancel()
+        refreshWindow()
+        windowTicker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { return }
+                self.refreshWindow()
+            }
+        }
+    }
+
+    private func stopWindowTicker() {
+        windowTicker?.cancel()
+        windowTicker = nil
     }
 
     private func applyAudio(for record: LocalMachineRecord) {
@@ -82,6 +102,7 @@ final class LocalKeepAlive {
 
     private func applyPictureInPicture(for record: LocalMachineRecord) {
         guard LocalPreferences.shared.showAgentInPictureInPicture else {
+            stopWindowTicker()
             pip.stop()
             monitor.stop()
             return
@@ -96,7 +117,7 @@ final class LocalKeepAlive {
               )
         else { return }
         monitor.start(connection: connection)
-        pip.attach(monitor.snapshot)
         pip.start()
+        startWindowTicker()
     }
 }

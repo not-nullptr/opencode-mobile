@@ -80,9 +80,11 @@ final class AgentTurnMonitor {
                 self.apply(signal)
             }
         }
-        streamTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.stream(connection: connection, directories: directories, signals: continuation)
+        // Detached: the stream reads bytes and yields lines, which must not run on the main
+        // actor, and it holds no reference to this monitor, so `deinit` still runs if the
+        // owner drops it without calling `stop()`.
+        streamTask = Task.detached {
+            await Self.stream(connection: connection, directories: directories, signals: continuation)
         }
         Self.log.info("following turns over \(connection.serverProtocol?.wireValue ?? "v1", privacy: .public)")
     }
@@ -114,9 +116,9 @@ final class AgentTurnMonitor {
     // MARK: - Transport
 
     /// Keeps one subscription dialled, with the kit's attempt policy deciding how long to
-    /// wait after each end. Lines cross to the main actor through `signals`, so nothing
-    /// on the SSE path touches the published state.
-    private func stream(
+    /// wait after each end. Lines cross to the main actor through `signals`, so nothing on
+    /// the SSE path touches the published state.
+    private nonisolated static func stream(
         connection: ServerConnection,
         directories: [String],
         signals: AsyncStream<AgentTurnStreamSignal>.Continuation
@@ -185,7 +187,7 @@ final class AgentTurnMonitor {
     }
 
     /// Why an attempt ended, for the log and for `lastError`.
-    private static func reason(for outcome: SseAttemptOutcome) -> String? {
+    private nonisolated static func reason(for outcome: SseAttemptOutcome) -> String? {
         switch outcome {
         case .ended: nil
         case let .http(status): httpFailure(status)
@@ -193,7 +195,7 @@ final class AgentTurnMonitor {
         }
     }
 
-    private static func httpFailure(_ status: Int) -> String {
+    private nonisolated static func httpFailure(_ status: Int) -> String {
         switch status {
         case 401, 403: "The server rejected this connection's credentials."
         default: "The event stream answered HTTP \(status)."
