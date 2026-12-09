@@ -7,6 +7,10 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CRT000000000000000000004 /* Slirp.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = CRT000000000000000000003 /* Slirp.xcframework */; };
+		CRT000000000000000000006 /* GLib.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = CRT000000000000000000005 /* GLib.xcframework */; };
+		CRT000000000000000000007 /* Slirp.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = CRT000000000000000000003 /* Slirp.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		CRT000000000000000000008 /* GLib.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = CRT000000000000000000005 /* GLib.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		CRT000000000000000000002 /* Crate.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = CRT000000000000000000001 /* Crate.xcframework */; };
 		OCK000000000000000000004 /* OpenCodeKit in Frameworks */ = {isa = PBXBuildFile; productRef = OCK000000000000000000005 /* OpenCodeKit */; };
 /* End PBXBuildFile section */
@@ -22,6 +26,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		CRT000000000000000000003 /* Slirp.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Slirp.xcframework; path = Frameworks/Slirp.xcframework; sourceTree = SOURCE_ROOT; };
+		CRT000000000000000000005 /* GLib.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GLib.xcframework; path = Frameworks/GLib.xcframework; sourceTree = SOURCE_ROOT; };
 		CRT000000000000000000001 /* Crate.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Crate.xcframework; path = Frameworks/Crate.xcframework; sourceTree = SOURCE_ROOT; };
 		HXT000000000000000000001 /* OpenCode LocalTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "OpenCode LocalTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		HXC000000000000000000001 /* OpenCode Local.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenCode Local.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -40,6 +46,21 @@
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		CRT000000000000000000009 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				CRT000000000000000000007 /* Slirp.xcframework in Embed Frameworks */,
+				CRT000000000000000000008 /* GLib.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFrameworksBuildPhase section */
 		HXC000000000000000000003 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
@@ -47,6 +68,8 @@
 			files = (
 				OCK000000000000000000004 /* OpenCodeKit in Frameworks */,
 				CRT000000000000000000002 /* Crate.xcframework in Frameworks */,
+				CRT000000000000000000004 /* Slirp.xcframework in Frameworks */,
+				CRT000000000000000000006 /* GLib.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +111,7 @@
 				HXC000000000000000000005 /* Sources */,
 				HXC000000000000000000003 /* Frameworks */,
 				HXC000000000000000000004 /* Resources */,
+				CRT000000000000000000009 /* Embed Frameworks */,
 				HXC000000000000000000020 /* Stamp git commit */,
 			);
 			buildRules = (
