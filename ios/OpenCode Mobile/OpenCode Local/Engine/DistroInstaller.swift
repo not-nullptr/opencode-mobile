@@ -41,8 +41,9 @@ final class DistroInstaller {
 
     private(set) var stage: Stage = .idle
     private(set) var errorMessage: String?
-    /// Set by the install button; cancelling stops the download and leaves nothing behind.
-    private var task: Task<Int64, Error>?
+    /// The download in flight, so cancelling stops it, and the sampler that reports its bytes.
+    private var currentTask: URLSessionDownloadTask?
+    private var progressTask: Task<Void, Never>?
 
     /// The catalog the install screen lists.
     func loadCatalog() async throws -> [DistroImage] {
@@ -80,16 +81,20 @@ final class DistroInstaller {
         }
     }
 
+    /// Stops the install: the download in flight is cancelled and its file thrown away by the
+    /// caller's cleanup.
     func cancel() {
-        task?.cancel()
+        currentTask?.cancel()
+        progressTask?.cancel()
+        progressTask = nil
         stage = .idle
     }
 
     private func perform(plan: LocalInstallPlan, id: String, files: LocalMachineFiles) async throws -> LocalMachineRecord {
         try checkSpace(for: plan)
 
-        try await download(plan.image.kernel, to: files.kernel)
-        try await download(plan.image.initrd, to: files.initrd)
+        try await download(plan.image.kernel, to: files.kernel, label: plan.image.kernel.file)
+        try await download(plan.image.initrd, to: files.initrd, label: plan.image.initrd.file)
 
         // The disk is unpacked as its parts arrive, so the device only ever holds one part beside
         // the raw image rather than all of them.
@@ -100,8 +105,11 @@ final class DistroInstaller {
             let fraction = min(1, Double(unpacked) / Double(max(1, plan.image.disk.size)))
             Task { @MainActor in self?.stage = .unpacking(fraction: fraction) }
         }
-        for part in plan.image.disk.parts {
-            try await download(part, to: files.partialDownload)
+        for (index, part) in plan.image.disk.parts.enumerated() {
+            let label = plan.image.disk.parts.count > 1
+                ? "\(part.file) (\(index + 1) of \(plan.image.disk.parts.count))"
+                : part.file
+            try await download(part, to: files.partialDownload, label: label)
             stage = .unpacking(fraction: 0)
             try unpacker.unpack(part: files.partialDownload)
             try? FileManager.default.removeItem(at: files.partialDownload)
@@ -149,18 +157,20 @@ final class DistroInstaller {
     }
 
     /// Downloads one asset, checks it against the catalog's hash, and moves it into place.
-    private func download(_ asset: DistroAsset, to destination: URL) async throws {
+    ///
+    /// `label` is what the person sees, so it names the asset rather than the scratch file it lands
+    /// in. Progress is sampled from the download task's own byte counters: the delegate the async
+    /// download API takes never reported `didWriteData` back, which left the label at the figure it
+    /// started with while the bytes kept arriving.
+    private func download(_ asset: DistroAsset, to destination: URL, label: String) async throws {
         let temporary = destination.appendingPathExtension("download")
         try? FileManager.default.removeItem(at: temporary)
-
-        let name = destination.lastPathComponent
-        stage = .downloading(name: name, fraction: 0)
-        let reporter = StageReporter(installer: self, name: name, total: asset.size)
-
-        let (downloaded, response) = try await URLSession.shared.download(from: URL(string: asset.url)!, delegate: reporter)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard let url = URL(string: asset.url) else {
             throw InstallError.assetUnreachable(asset.file)
         }
+
+        stage = .downloading(name: label, fraction: 0)
+        let downloaded = try await run(request: URLRequest(url: url), asset: asset, label: label)
         try FileManager.default.moveItem(at: downloaded, to: temporary)
 
         let digest = try FileHasher.sha256(of: temporary)
@@ -170,6 +180,54 @@ final class DistroInstaller {
         }
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: temporary, to: destination)
+    }
+
+    /// Runs one download to completion, reporting its bytes while it goes, and returns the file
+    /// URLSession wrote. Cancelling `cancel()` takes the task down with it.
+    private func run(request: URLRequest, asset: DistroAsset, label: String) async throws -> URL {
+        defer {
+            progressTask?.cancel()
+            progressTask = nil
+            currentTask = nil
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            let resumed = ResumeOnce(continuation)
+            let task = URLSession.shared.downloadTask(with: request) { location, response, error in
+                if let error {
+                    resumed.fail(error)
+                    return
+                }
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    resumed.fail(InstallError.assetUnreachable(asset.file))
+                    return
+                }
+                guard let location else {
+                    resumed.fail(InstallError.assetUnreachable(asset.file))
+                    return
+                }
+                resumed.succeed(location)
+            }
+            currentTask = task
+            progressTask?.cancel()
+            progressTask = Task { [weak self, weak task] in
+                while !Task.isCancelled {
+                    guard let self, let task else { return }
+                    let received = task.countOfBytesReceived
+                    let expected = task.countOfBytesExpectedToReceive > 0
+                        ? task.countOfBytesExpectedToReceive
+                        : asset.size
+                    if received > 0, expected > 0 {
+                        self.stage = .downloading(
+                            name: label,
+                            fraction: min(1, Double(received) / Double(expected))
+                        )
+                    }
+                    if task.state == .completed || task.state == .canceling { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                }
+            }
+            task.resume()
+        }
     }
 
     /// Refuses an install the device cannot hold, before the long download rather than after it.
@@ -182,39 +240,27 @@ final class DistroInstaller {
         }
     }
 
-    fileprivate func report(name: String, written: Int64, total: Int64) {
-        let fraction = total > 0 ? min(1, Double(written) / Double(total)) : 0
-        stage = .downloading(name: name, fraction: fraction)
-    }
-}
+    /// Sets the stage from inside a checked continuation, which can only be resumed once.
+    private nonisolated final class ResumeOnce: @unchecked Sendable {
+        private let continuation: CheckedContinuation<URL, Error>
+        private let lock = NSLock()
+        private var hasResumed = false
 
-/// Turns URLSession's download progress into a stage update on the main actor.
-private nonisolated final class StageReporter: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private weak var installer: DistroInstaller?
-    private let name: String
-    private let total: Int64
-
-    init(installer: DistroInstaller, name: String, total: Int64) {
-        self.installer = installer
-        self.name = name
-        self.total = total
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : total
-        Task { @MainActor [installer, name] in
-            installer?.report(name: name, written: totalBytesWritten, total: expected)
+        init(_ continuation: CheckedContinuation<URL, Error>) {
+            self.continuation = continuation
         }
-    }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        // The file is moved by the caller; URLSession deletes `location` when this returns.
+        func succeed(_ url: URL) { finish { $0.resume(returning: url) } }
+
+        func fail(_ error: Error) { finish { $0.resume(throwing: error) } }
+
+        private func finish(_ body: (CheckedContinuation<URL, Error>) -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !hasResumed else { return }
+            hasResumed = true
+            body(continuation)
+        }
     }
 }
 
