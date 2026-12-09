@@ -81,7 +81,7 @@ struct LocalMachineScreen: View {
         }
     }
 
-    private var pairingSection: some View {
+    private func pairingSection(password: String) -> some View {
         Section {
             if let payload = host.pairingPayload(for: machine),
                let image = LocalQRCode.image(for: payload) {
