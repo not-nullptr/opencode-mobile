@@ -50,16 +50,16 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO
 
+      # An iPhone simulator, whichever the runner's Xcode ships, rather than a device name that
+      # only exists on one machine's Xcode.
+      - name: Select an iPhone simulator
+        id: simulator
+        working-directory: .
+        run: bash .github/scripts/select-ios-simulator.sh
+
       - name: Run the unit tests
         run: |
-          xcodebuild test \
-            -project "OpenCode Local.xcodeproj" \
-            -scheme "OpenCode Local" \
-            -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            -only-testing:"OpenCode LocalTests" \
-            CODE_SIGNING_ALLOWED=NO
+          xcodebuild test             -project "OpenCode Local.xcodeproj"             -scheme "OpenCode Local"             -configuration Debug             -destination "${{ steps.simulator.outputs.destination }}"             -derivedDataPath "$RUNNER_TEMP/DerivedData"             -only-testing:"OpenCode LocalTests"             CODE_SIGNING_ALLOWED=NO
 
       # An unsigned IPA, for signing with a free account and installing with LiveContainer or
       # SideStore. JIT comes from the signer, so this app does not carry an enabling helper of its own.
