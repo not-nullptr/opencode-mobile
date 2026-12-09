@@ -1,0 +1,80 @@
+# Builds and tests opencode local, the app that runs a Linux machine on the device.
+#
+# It is separate from iOS Checks because it cannot run on a macOS machine without a device: the
+# build is for arm64 and the engine it links has no x86_64 slice. The self-hosted runner the other
+# iOS workflows use is not reachable from a fork, so this one runs on a GitHub-hosted macOS runner.
+name: Local iOS Checks
+
+on:
+  pull_request:
+    paths:
+      - "ios/OpenCode Mobile/OpenCode Local/**"
+      - "ios/OpenCode Mobile/OpenCode Local.xcodeproj/**"
+      - "ios/OpenCode Mobile/OpenCode Local Info.plist"
+      - "ios/OpenCode Mobile/scripts/fetch-crate.sh"
+      - "ios/OpenCodeKit/**"
+      - ".github/workflows/local-ios-checks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios/OpenCode Mobile
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show the toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Fetch the VM engine
+        run: ./scripts/fetch-crate.sh
+
+      - name: Build for a device
+        run: |
+          xcodebuild build \
+            -project "OpenCode Local.xcodeproj" \
+            -scheme "OpenCode Local" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run the unit tests
+        run: |
+          xcodebuild test \
+            -project "OpenCode Local.xcodeproj" \
+            -scheme "OpenCode Local" \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -only-testing:"OpenCode LocalTests" \
+            CODE_SIGNING_ALLOWED=NO
+
+      # An unsigned IPA, for signing with a free account and installing with LiveContainer or
+      # SideStore. JIT comes from the signer, so this app does not carry an enabling helper of its own.
+      - name: Package an unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphoneos/OpenCode Local.app"
+          [ -d "$APP" ] || { echo "no app bundle at $APP" >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry "opencode-local-unsigned.ipa" Payload
+          shasum -a 256 "opencode-local-unsigned.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-local-unsigned-ipa
+          path: ${{ runner.temp }}/opencode-local-unsigned.ipa
+          retention-days: 14

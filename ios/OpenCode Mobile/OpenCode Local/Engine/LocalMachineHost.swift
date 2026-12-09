@@ -1,0 +1,272 @@
+import Foundation
+import Observation
+import OpenCodeKit
+import os
+
+/// How much memory this app may still ask the system for.
+///
+/// The guest's RAM lives inside the app's own process, so the device's jetsam limit is the real
+/// ceiling: asking for more than this ends with the app killed rather than the guest short of
+/// memory. `os_proc_available_memory` is the system's own answer.
+nonisolated enum LocalDeviceMemory {
+    static var availableBytes: UInt64 {
+        UInt64(max(0, os_proc_available_memory()))
+    }
+
+    /// The guest's RAM for a memory limit the person picked.
+    static func guestBytes(forGB gb: Int) -> UInt64 {
+        LocalVMOptions.memoryBytes(forGB: gb, available: availableBytes)
+    }
+}
+
+/// Runs the one local machine: installs it, starts it, keeps it alive, and hands the app its
+/// connection details once the server answers.
+///
+/// The engine allows one machine per process, so this is a singleton and the screen is a window
+/// onto it. Everything here is main-actor state; the engine's own threads report back through
+/// `CrateMachine`.
+@Observable
+final class LocalMachineHost {
+    nonisolated enum State: Equatable, Sendable {
+        case stopped
+        case booting
+        /// The guest's server answered on the forwarded port, so a client can use it.
+        case running
+        case failed(String)
+
+        var isRunning: Bool { self == .running }
+    }
+
+    static let shared = LocalMachineHost()
+
+    /// The machine that is up, or the one that was last asked to start.
+    private(set) var runningMachineID: String?
+    private(set) var state: State = .stopped
+    /// The last lines the guest wrote to its serial console, newest last, for the machine screen.
+    private(set) var consoleLines: [String] = []
+    /// The first-boot script's steps, as the guest reported them.
+    private(set) var bootSteps: [String] = []
+    /// Set while a machine is being started, so the screen can disable its controls.
+    private(set) var isBusy = false
+    /// The protocol the server inside the guest answered with, once it did.
+    private(set) var detectedProtocol: ServerProtocol?
+
+    @ObservationIgnored private var machine: CrateMachine?
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private let store = LocalMachineStore.shared
+    @ObservationIgnored private let preferences = LocalPreferences.shared
+
+    private static let maximumConsoleLines = 400
+    /// How long to keep looking for the server on the forwarded port, at 4 s intervals.
+    private static let probeAttempts = 150
+
+    // MARK: - Machines
+
+    var machines: [LocalMachineRecord] { store.records }
+
+    func machine(id: String) -> LocalMachineRecord? { store.record(id: id) }
+
+    /// The machine a person most likely wants: the one that is running, else the newest install.
+    var currentMachine: LocalMachineRecord? {
+        runningMachineID.flatMap(store.record(id:)) ?? store.records.first
+    }
+
+    /// Installs a distro and keeps the record it produces.
+    @discardableResult
+    func install(_ plan: LocalInstallPlan, with installer: DistroInstaller) async throws -> LocalMachineRecord {
+        let record = try await installer.install(plan)
+        store.upsert(record)
+        return record
+    }
+
+    /// Starts the last machine on launch, so the app's reason to exist is one tap from the home
+    /// screen rather than a manual start every time.
+    func startLastMachineIfNeeded() {
+        guard state == .stopped, machine == nil, let record = store.records.first else { return }
+        start(machineID: record.id)
+    }
+
+    /// Starts a machine and watches its forwarded port for the server.
+    func start(machineID: String) {
+        guard !isBusy, machine == nil else { return }
+        guard let record = store.record(id: machineID) else {
+            state = .failed("That machine is not installed any more.")
+            return
+        }
+        let files = LocalMachineFiles(id: record.id)
+        guard files.exists else {
+            state = .failed("The machine's disk is missing, so it cannot be started.")
+            return
+        }
+
+        isBusy = true
+        state = .booting
+        runningMachineID = record.id
+        consoleLines = []
+        bootSteps = []
+        detectedProtocol = nil
+
+        let configuration = CrateMachineConfiguration(
+            kernelPath: files.kernel.path,
+            initrdPath: files.initrd.path,
+            cmdline: record.cmdline,
+            rootDiskPath: files.rootDisk.path,
+            seedDiskPath: files.seedDisk.path,
+            memoryBytes: LocalDeviceMemory.guestBytes(forGB: record.memoryGB),
+            cpuCount: LocalVMOptions.cpuCount(
+                cores: ProcessInfo.processInfo.activeProcessorCount,
+                region: record.executableRegion
+            ),
+            executableRegionBytes: record.executableRegion.bytes,
+            hostPort: UInt16(record.hostPort),
+            guestPort: UInt16(record.guestPort)
+        )
+
+        let machine = CrateMachine(
+            onMarker: { [weak self] marker in self?.handle(marker: marker) },
+            onLog: { [weak self] line in self?.appendConsole(line) }
+        )
+        self.machine = machine
+        do {
+            try machine.start(configuration)
+            var started = record
+            started.lastBootedAt = Date()
+            store.upsert(started)
+            LocalKeepAlive.shared.machineDidStart(record: started)
+            watchForServer(record)
+        } catch {
+            machine.stop()
+            self.machine = nil
+            runningMachineID = nil
+            isBusy = false
+            state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    /// Stops the machine and everything that was keeping it alive.
+    func stop() {
+        probeTask?.cancel()
+        probeTask = nil
+        LocalKeepAlive.shared.machineDidStop()
+        machine?.stop()
+        machine = nil
+        runningMachineID = nil
+        isBusy = false
+        detectedProtocol = nil
+        state = .stopped
+    }
+
+    /// Deletes a machine's files, its record and its secret.
+    func remove(machineID: String) {
+        if runningMachineID == machineID { stop() }
+        do {
+            try store.remove(id: machineID)
+        } catch {
+            state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    /// Writes the machine's memory limit; the guest learns it at the next start.
+    func setMemoryGB(_ gigabytes: Int, for machineID: String) {
+        guard var record = store.record(id: machineID) else { return }
+        record.memoryGB = gigabytes
+        store.upsert(record)
+    }
+
+    /// Writes the executable region size; the machine applies it at the next start.
+    func setExecutableRegion(_ region: ExecutableRegionSize, for machineID: String) {
+        guard var record = store.record(id: machineID) else { return }
+        record.executableRegion = region
+        store.upsert(record)
+    }
+
+    // MARK: - Connection details
+
+    /// The address a client app connects to: the machine's own forwarded loopback port.
+    func baseURL(for record: LocalMachineRecord) -> String { record.baseURL }
+
+    /// The server's password, for the pairing card and for a QR.
+    func password(for record: LocalMachineRecord) -> String? {
+        LocalMachineSecret.password(id: record.id)
+    }
+
+    /// The QR payload the opencode mobile app's scanner reads: its own pairing format, so scanning
+    /// the code in this app fills in the address and the password without typing either.
+    func pairingPayload(for record: LocalMachineRecord) -> String? {
+        guard let password = password(for: record),
+              let data = try? JSONSerialization.data(withJSONObject: [
+                  "urls": [record.baseURL],
+                  "username": record.username,
+                  "password": password,
+              ])
+        else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    // MARK: - Console and markers
+
+    private func appendConsole(_ line: String) {
+        guard !line.isEmpty else { return }
+        if consoleLines.last != line { consoleLines.append(line) }
+        if consoleLines.count > Self.maximumConsoleLines {
+            consoleLines.removeFirst(consoleLines.count - Self.maximumConsoleLines)
+        }
+    }
+
+    private func handle(marker: GuestBootMarker) {
+        switch marker {
+        case .booted:
+            appendConsole("The guest's kernel is up.")
+        case let .step(name):
+            bootSteps.append(name)
+        case let .serverReady(flavour, port):
+            bootSteps.append("\(flavour) server listening on guest port \(port)")
+        case let .failed(reason):
+            state = .failed(reason)
+            isBusy = false
+        }
+    }
+
+    // MARK: - Looking for the server
+
+    /// Polls the forwarded port rather than trusting a marker: the port answers as soon as the
+    /// server is listening, and that is the fact the app cares about, whatever the guest printed.
+    private func watchForServer(_ record: LocalMachineRecord) {
+        probeTask?.cancel()
+        probeTask = Task { [weak self] in
+            for _ in 0..<Self.probeAttempts {
+                if Task.isCancelled { return }
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, self.runningMachineID == record.id else { return }
+                if let detected = await self.probe(record) {
+                    self.detectedProtocol = detected
+                    self.state = .running
+                    self.isBusy = false
+                    LocalKeepAlive.shared.machineIsReady(record: record)
+                    return
+                }
+            }
+            guard let self, self.runningMachineID == record.id else { return }
+            self.state = .failed(
+                "The guest booted but its server never answered on port \(record.hostPort). "
+                    + "The console below says how far it got."
+            )
+            self.isBusy = false
+        }
+    }
+
+    /// Asks the server whether it is there, through the kit's own detection so the app also learns
+    /// which protocol it speaks.
+    private func probe(_ record: LocalMachineRecord) async -> ServerProtocol? {
+        guard let password = LocalMachineSecret.password(id: record.id),
+              let connection = ServerConnection(
+                  profile: ConnectionProfile(
+                      baseURL: record.baseURL,
+                      username: record.username,
+                      password: password
+                  )
+              )
+        else { return nil }
+        return try? await ConnectionProbeService().probe(connection: connection)
+    }
+}
