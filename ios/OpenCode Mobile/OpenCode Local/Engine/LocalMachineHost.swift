@@ -99,9 +99,17 @@ final class LocalMachineHost {
             return
         }
 
+        // The machine keeps its port across launches; if another app took it while this one was
+        // away, the engine would skip the forward and the server would be unreachable.
+        var startable = record
+        if !LocalPortAllocator.isFree(port: record.hostPort) {
+            startable.hostPort = LocalPortAllocator.freePort()
+            store.upsert(startable)
+        }
+
         isBusy = true
         state = .booting
-        runningMachineID = record.id
+        runningMachineID = startable.id
         consoleLines = []
         bootSteps = []
         detectedProtocol = nil
@@ -112,14 +120,14 @@ final class LocalMachineHost {
             cmdline: record.cmdline,
             rootDiskPath: files.rootDisk.path,
             seedDiskPath: files.seedDisk.path,
-            memoryBytes: LocalDeviceMemory.guestBytes(forGB: record.memoryGB),
+            memoryBytes: LocalDeviceMemory.guestBytes(forGB: startable.memoryGB),
             cpuCount: LocalVMOptions.cpuCount(
                 cores: ProcessInfo.processInfo.activeProcessorCount,
                 region: record.executableRegion
             ),
-            executableRegionBytes: record.executableRegion.bytes,
-            hostPort: UInt16(record.hostPort),
-            guestPort: UInt16(record.guestPort)
+            executableRegionBytes: startable.executableRegion.bytes,
+            hostPort: UInt16(startable.hostPort),
+            guestPort: UInt16(startable.guestPort)
         )
 
         let machine = CrateMachine(
@@ -129,11 +137,11 @@ final class LocalMachineHost {
         self.machine = machine
         do {
             try machine.start(configuration)
-            var started = record
+            var started = startable
             started.lastBootedAt = Date()
             store.upsert(started)
             LocalKeepAlive.shared.machineDidStart(record: started)
-            watchForServer(record)
+            watchForServer(started)
         } catch {
             machine.stop()
             self.machine = nil

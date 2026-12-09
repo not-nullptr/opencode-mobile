@@ -208,6 +208,28 @@ nonisolated enum LocalMachineSecret {
 
 /// A host port nothing is listening on, for a machine's forwarded server.
 nonisolated enum LocalPortAllocator {
+    /// Whether `port` can be bound on the loopback interface right now. A machine keeps its port
+    /// across launches, and another app may have taken it in between; the engine skips a forward it
+    /// cannot bind rather than failing, so this is the check that turns that into a new port.
+    static func isFree(port: Int) -> Bool {
+        guard port > 0, port <= Int(UInt16.max) else { return false }
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        var reuse: Int32 = 1
+        setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = UInt16(port).bigEndian
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                bind(descriptor, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return bound == 0
+    }
+
     /// Asks the system for a free port by binding one and letting it go again. The engine takes the
     /// port when the machine starts, a moment later; a port taken in between shows up as the server
     /// being unreachable, which the machine view reports and a retry fixes.
