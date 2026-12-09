@@ -196,8 +196,10 @@ final class CrateMachine {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                appendConsole(text)
-                markers.forEach { onMarker($0) }
+                self.appendConsole(text)
+                for marker in markers {
+                    self.onMarker(marker)
+                }
             }
         }
     }

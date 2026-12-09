@@ -230,7 +230,7 @@ final class AgentTurnPipController: NSObject {
             Self.log.error("Picture in Picture timebase could not be created")
             return
         }
-        _ = CMTimebaseSetTime(created, CMClockGetTime(CMClockGetHostTimeClock()))
+        _ = CMTimebaseSetTime(created, time: CMClockGetTime(CMClockGetHostTimeClock()))
         displayLayer.controlTimebase = created
         timebase = created
     }

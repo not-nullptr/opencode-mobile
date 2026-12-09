@@ -91,6 +91,11 @@ nonisolated enum ExecutableRegionError: Error, Equatable, LocalizedError {
     }
 }
 
+/// `sys_icache_invalidate` from libkern's `OSCacheControl.h`, which Swift does not import on iOS: the
+/// instruction cache has to be told about code written through a data pointer before it runs.
+@_silgen_name("sys_icache_invalidate")
+private func sys_icache_invalidate(_ start: UnsafeMutableRawPointer?, _ length: Int)
+
 extension Logger {
     /// The subsystem the local machine logs under, beside the app's other loggers.
     static let local = Logger(subsystem: "dev.opencode.mobile.local", category: "machine")

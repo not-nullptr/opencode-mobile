@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Observation
+import OpenCodeKit
 import os
 
 /// What an install is asked for, before anything is downloaded.
