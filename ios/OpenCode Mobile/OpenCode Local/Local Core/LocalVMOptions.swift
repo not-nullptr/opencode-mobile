@@ -14,8 +14,11 @@ nonisolated enum LocalVMOptions {
 
     static let defaultMemoryGB = 2
     static let defaultDiskGB = 16
-    /// CPU counts offered. A headless guest needs few, and each one costs a slice of the region.
-    static let cpuChoices = [1, 2, 3, 4, 6, 8]
+    /// The CPU counts a machine may have: one up to this device's own cores. Each CPU costs a slice
+    /// of the executable region, so more is not free.
+    static func cpuRange(cores: Int = ProcessInfo.processInfo.activeProcessorCount) -> ClosedRange<Int> {
+        1...max(1, min(max(1, cores), LocalEngineLimits.maximumCPUs))
+    }
 
     /// Room left for the app, SwiftUI and the engine's own allocations on top of the guest's RAM.
     static let hostReserveBytes: UInt64 = 768 << 20
@@ -45,7 +48,7 @@ nonisolated enum LocalVMOptions {
         return max(LocalEngineLimits.minimumMemoryBytes, aligned)
     }
 
-    /// What a new machine gets: the device's cores less one for the app, between one and four.
+    /// What a new machine gets: the device's cores less one left for the app, between one and four.
     static func defaultCPUCount(cores: Int) -> Int {
         min(4, max(1, cores - 1))
     }
@@ -65,50 +68,31 @@ nonisolated enum LocalEngineLimits {
     static let maximumCPURegionBytes: UInt64 = 128 << 20
 }
 
-/// How much executable memory the translator gets, the app's own executable-memory budget once the
-/// JIT has been enabled for the process.
+/// How much executable memory one CPU's slice of the translator's cache gets.
 ///
-/// The region is the cache the translator writes guest code into, and the engine divides it equally
-/// between the CPUs: `crate_jit`'s `MAX_REGION` caps each CPU's slice at 128 MiB, because a
-/// translated block's branches only reach that far, and whatever is left over is mapped, resident
-/// and unused. So the CPU count and the region size are separate choices — as they are in the crate
-/// reference app — and a region larger than `cpus × 128 MiB` only costs memory.
-nonisolated enum ExecutableRegionSize: Int, CaseIterable, Identifiable, Codable, Sendable {
+/// The engine divides the region it is given equally between the CPUs and caps each slice at 128 MiB
+/// — the reach of a translated block's branch — so the honest settings are these two: how many CPUs,
+/// and how much each one's cache may grow to. The machine is given `cpus × perCore`, which is exactly
+/// what the engine can use; nothing is mapped and left unused.
+nonisolated enum PerCoreRegionSize: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case mb32 = 32
+    case mb64 = 64
+    case mb96 = 96
     case mb128 = 128
-    case mb256 = 256
-    case mb384 = 384
-    case mb512 = 512
-    case mb768 = 768
-    case mb1024 = 1024
 
     var id: Int { rawValue }
 
+    /// The slice's size in megabytes.
     var megabytes: Int { rawValue }
 
     var bytes: UInt64 { UInt64(rawValue) << 20 }
 
-    /// The CPUs a machine needs before it can use the whole region: a CPU's slice is at most
-    /// `LocalEngineLimits.maximumCPURegionBytes`, and the rest of the region would go unused.
-    var cpuCountToUseAll: Int { rawValue / 128 }
-
-    /// The bytes of the region the engine will actually use with `cpus` of them.
-    static func usableBytes(region: ExecutableRegionSize, cpus: Int) -> UInt64 {
-        let each = min(region.bytes / UInt64(max(1, cpus)), LocalEngineLimits.maximumCPURegionBytes)
-        return each * UInt64(max(1, cpus))
-    }
-
-    /// The bytes mapped, resident and never used, for the note that says so.
-    static func unusedBytes(region: ExecutableRegionSize, cpus: Int) -> UInt64 {
-        region.bytes - usableBytes(region: region, cpus: cpus)
-    }
-
-    /// Whether the engine can split the region at all: every CPU needs at least a megabyte.
-    static func fits(region: ExecutableRegionSize, cpus: Int) -> Bool {
-        region.bytes / UInt64(max(1, cpus)) >= LocalEngineLimits.minimumCPURegionBytes
-    }
-
-    /// What a picker or a list shows.
     var label: String { "\(megabytes) MB" }
 
-    static let `default` = ExecutableRegionSize.mb256
+    static let `default` = PerCoreRegionSize.mb64
+
+    /// The whole region for a machine of `cpus`.
+    static func totalBytes(perCore: PerCoreRegionSize, cpus: Int) -> UInt64 {
+        perCore.bytes * UInt64(max(1, cpus))
+    }
 }

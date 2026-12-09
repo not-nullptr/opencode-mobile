@@ -22,7 +22,9 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     /// How many CPUs the guest runs on. Optional so a record written before this was a choice still
     /// decodes; `cpus` then answers what the default would have been.
     var cpuCount: Int?
-    var executableRegion: ExecutableRegionSize
+    /// Each CPU's slice of the translator's cache, in MB. Optional so a record written before the
+    /// region became a per-CPU size still decodes — its old key is simply not read.
+    var perCoreRegionMB: Int?
     var flavour: GuestServerSettings.Flavour
     /// The port the server listens on inside the guest.
     var guestPort: Int
@@ -34,6 +36,19 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
 
     /// The CPUs to start with.
     var cpus: Int { cpuCount ?? min(4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1)) }
+
+    /// Each CPU's slice of the translator's cache.
+    var perCoreRegion: PerCoreRegionSize {
+        perCoreRegionMB.flatMap(PerCoreRegionSize.init(rawValue:)) ?? .default
+    }
+
+    /// The executable region the engine is given: what the CPUs can use between them.
+    var regionBytes: UInt64 {
+        PerCoreRegionSize.totalBytes(perCore: perCoreRegion, cpus: cpus)
+    }
+
+    /// The region in whole megabytes, for the screens.
+    var regionMB: Int { perCoreRegion.megabytes * cpus }
 
     var displayName: String {
         "\(distroName) \(version)"

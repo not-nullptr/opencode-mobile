@@ -164,7 +164,7 @@ final class LocalMachineHost {
         }
 
         LocalLog.write("starting \(startable.id): \(startable.memoryGB) GB guest RAM, "
-            + "\(startable.executableRegion.label) region, \(startable.cpus) cpus, "
+            + "\(startable.cpus) cpus × \(startable.perCoreRegion.label) region, "
             + "host port \(startable.hostPort)")
         isBusy = true
         state = .booting
@@ -184,7 +184,7 @@ final class LocalMachineHost {
             seedDiskPath: files.seedDisk.path,
             memoryBytes: LocalDeviceMemory.guestBytes(forGB: startable.memoryGB),
             cpuCount: startable.cpus,
-            executableRegionBytes: startable.executableRegion.bytes,
+            executableRegionBytes: startable.regionBytes,
             hostPort: UInt16(startable.hostPort),
             guestPort: UInt16(startable.guestPort)
         )
@@ -256,18 +256,20 @@ final class LocalMachineHost {
         refreshMachines()
     }
 
-    /// Writes the guest's CPU count; it applies at the next start.
+    /// Writes the guest's CPU count; it applies at the next start. Clamped to what this device and
+    /// the engine allow, so a record can never ask for a machine that cannot start.
     func setCPUCount(_ cpus: Int, for machineID: String) {
         guard var record = store.record(id: machineID) else { return }
-        record.cpuCount = cpus
+        let range = LocalVMOptions.cpuRange()
+        record.cpuCount = min(max(cpus, range.lowerBound), range.upperBound)
         store.upsert(record)
         refreshMachines()
     }
 
-    /// Writes the executable region size; the machine applies it at the next start.
-    func setExecutableRegion(_ region: ExecutableRegionSize, for machineID: String) {
+    /// Writes each CPU's slice of the executable region; the machine applies it at the next start.
+    func setPerCoreRegion(_ region: PerCoreRegionSize, for machineID: String) {
         guard var record = store.record(id: machineID) else { return }
-        record.executableRegion = region
+        record.perCoreRegionMB = region.rawValue
         store.upsert(record)
         refreshMachines()
     }

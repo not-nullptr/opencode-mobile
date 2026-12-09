@@ -12,6 +12,27 @@ nonisolated struct GuestServerSettings: Equatable, Sendable {
         case official
         /// The Rust `ocd` build of opencode v2, fetched or built in the guest.
         case ocd
+
+        /// The name the picker shows.
+        var title: String {
+            switch self {
+            case .official: "opencode server"
+            case .ocd: "ocd"
+            }
+        }
+
+        /// What choosing it means, under the picker. The honest version: the two speak different
+        /// protocols, so it is not only a matter of memory.
+        var explanation: String {
+            switch self {
+            case .official:
+                "The published server: Node.js, installed in the guest from npm. Speaks both the "
+                    + "classic and /api protocols, and needs the most memory of the two."
+            case .ocd:
+                "A Rust build of the same server, a fraction of the memory. It speaks /api only, so "
+                    + "a Connection Profile for it uses the v2 protocol."
+            }
+        }
     }
 
     /// Which server distribution the guest installs.

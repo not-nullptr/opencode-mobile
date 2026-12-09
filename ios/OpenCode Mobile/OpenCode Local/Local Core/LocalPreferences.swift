@@ -18,7 +18,7 @@ final class LocalPreferences {
     private enum Key {
         static let keepAliveWithAudio = "local_keep_alive_with_audio"
         static let showAgentInPiP = "local_show_agent_in_pip"
-        static let executableRegion = "local_executable_region_mb"
+        static let perCoreRegion = "local_per_core_region_mb"
         static let memoryGB = "local_memory_gb"
         static let cpuCount = "local_cpu_count"
         static let diskGB = "local_disk_gb"
@@ -39,9 +39,10 @@ final class LocalPreferences {
         didSet { defaults.set(showAgentInPictureInPicture, forKey: Key.showAgentInPiP) }
     }
 
-    /// How much executable memory the translator gets. Applies at the next start.
-    var executableRegion: ExecutableRegionSize {
-        didSet { defaults.set(executableRegion.rawValue, forKey: Key.executableRegion) }
+    /// How much executable memory each CPU's slice of the translator's cache gets. Applies at the
+    /// next start.
+    var perCoreRegion: PerCoreRegionSize {
+        didSet { defaults.set(perCoreRegion.rawValue, forKey: Key.perCoreRegion) }
     }
 
     /// The memory limit a new install starts with.
@@ -73,7 +74,7 @@ final class LocalPreferences {
         defaults.register(defaults: [
             Key.keepAliveWithAudio: true,
             Key.showAgentInPiP: false,
-            Key.executableRegion: ExecutableRegionSize.default.rawValue,
+            Key.perCoreRegion: PerCoreRegionSize.default.rawValue,
             Key.memoryGB: LocalVMOptions.defaultMemoryGB,
             Key.cpuCount: LocalVMOptions.defaultCPUCount(cores: ProcessInfo.processInfo.activeProcessorCount),
             Key.diskGB: LocalVMOptions.defaultDiskGB,
@@ -82,8 +83,7 @@ final class LocalPreferences {
         ])
         keepAliveWithAudio = defaults.bool(forKey: Key.keepAliveWithAudio)
         showAgentInPictureInPicture = defaults.bool(forKey: Key.showAgentInPiP)
-        executableRegion = ExecutableRegionSize(rawValue: defaults.integer(forKey: Key.executableRegion))
-            ?? .default
+        perCoreRegion = PerCoreRegionSize(rawValue: defaults.integer(forKey: Key.perCoreRegion)) ?? .default
         memoryGB = defaults.integer(forKey: Key.memoryGB)
         cpuCount = defaults.integer(forKey: Key.cpuCount)
         diskGB = defaults.integer(forKey: Key.diskGB)

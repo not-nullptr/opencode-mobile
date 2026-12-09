@@ -80,21 +80,73 @@ struct LocalVMOptionsTests {
         #expect(LocalVMOptions.memoryBytes(forGB: 2, available: 16 << 30) == 2 << 30)
     }
 
-    @Test("A CPU's slice is capped at 128 MB, so a big region on few CPUs leaves bytes unused")
-    func regionWaste() {
-        #expect(ExecutableRegionSize.usableBytes(region: .mb1024, cpus: 2) == 256 << 20)
-        #expect(ExecutableRegionSize.unusedBytes(region: .mb1024, cpus: 2) == 768 << 20)
-        #expect(ExecutableRegionSize.unusedBytes(region: .mb1024, cpus: 8) == 0)
-        #expect(ExecutableRegionSize.unusedBytes(region: .mb256, cpus: 4) == 0)
-        #expect(ExecutableRegionSize.mb1024.cpuCountToUseAll == 8)
+    @Test("The region is the CPUs times the per-CPU size, and nothing is left over")
+    func regionTotal() {
+        #expect(PerCoreRegionSize.totalBytes(perCore: .mb64, cpus: 4) == 256 << 20)
+        #expect(PerCoreRegionSize.totalBytes(perCore: .mb128, cpus: 1) == 128 << 20)
+        #expect(PerCoreRegionSize.totalBytes(perCore: .mb32, cpus: 8) == 256 << 20)
+        // A machine always has at least one CPU, even if a caller passes zero.
+        #expect(PerCoreRegionSize.totalBytes(perCore: .mb32, cpus: 0) == 32 << 20)
     }
 
-    @Test("A region every CPU can still get a megabyte of is usable, however small it looks")
-    func regionFits() {
-        // 128 MB over 8 CPUs is 16 MB each: small, allowed, and what `split` accepts.
-        #expect(ExecutableRegionSize.fits(region: .mb128, cpus: 8) == true)
-        // What the engine refuses is a slice that rounds away entirely.
-        #expect(ExecutableRegionSize.fits(region: .mb128, cpus: 256) == false)
+    @Test("Every per-CPU size the picker offers is one the engine accepts")
+    func regionChoicesWithinEngineLimits() {
+        for size in PerCoreRegionSize.allCases {
+            #expect(size.bytes >= LocalEngineLimits.minimumCPURegionBytes)
+            #expect(size.bytes <= LocalEngineLimits.maximumCPURegionBytes)
+        }
+    }
+
+    @Test("The CPU slider runs from one to this device's cores")
+    func cpuRange() {
+        #expect(LocalVMOptions.cpuRange(cores: 6) == 1...6)
+        #expect(LocalVMOptions.cpuRange(cores: 1) == 1...1)
+        // A device that reports nothing usable still gets a machine it can start.
+        #expect(LocalVMOptions.cpuRange(cores: 0) == 1...1)
+    }
+
+    @Test("A machine record's region is its own two numbers")
+    func recordRegion() {
+        var record = Self.record()
+        record.cpuCount = 3
+        record.perCoreRegionMB = PerCoreRegionSize.mb96.rawValue
+        #expect(record.perCoreRegion == .mb96)
+        #expect(record.regionMB == 288)
+        #expect(record.regionBytes == 288 << 20)
+    }
+
+    @Test("A record from before the region became per-CPU still decodes, with the default")
+    func legacyRecordDecodes() throws {
+        let json = """
+        {"id":"t","imageID":"arch","distroName":"Arch","version":"2026.12.01",
+         "cmdline":"console=ttyAMA0","memoryGB":2,"diskGB":16,"cpuCount":4,
+         "executableRegion":512,"flavour":"official","guestPort":4096,"hostPort":49152,
+         "username":"opencode","installedAt":760000000}
+        """
+        let record = try JSONDecoder().decode(LocalMachineRecord.self, from: Data(json.utf8))
+        #expect(record.perCoreRegion == PerCoreRegionSize.default)
+        #expect(record.cpus == 4)
+        #expect(record.regionMB == 256)
+    }
+
+    private static func record() -> LocalMachineRecord {
+        LocalMachineRecord(
+            id: "test",
+            imageID: "arch",
+            distroName: "Arch",
+            version: "2026.12.01",
+            cmdline: "console=ttyAMA0",
+            memoryGB: 2,
+            diskGB: 16,
+            cpuCount: 2,
+            perCoreRegionMB: PerCoreRegionSize.mb64.rawValue,
+            flavour: .official,
+            guestPort: 4096,
+            hostPort: 49152,
+            username: "opencode",
+            installedAt: Date(timeIntervalSince1970: 760_000_000),
+            lastBootedAt: nil
+        )
     }
 
     @Test("A new machine takes the device's cores less one, between one and four")

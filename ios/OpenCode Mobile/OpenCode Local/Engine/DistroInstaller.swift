@@ -10,7 +10,7 @@ nonisolated struct LocalInstallPlan: Sendable {
     var memoryGB: Int
     var diskGB: Int
     var cpuCount: Int
-    var executableRegion: ExecutableRegionSize
+    var perCoreRegion: PerCoreRegionSize
     var flavour: GuestServerSettings.Flavour
     /// The password the guest's server is started with, already generated.
     var serverPassword: String
@@ -174,7 +174,7 @@ final class DistroInstaller {
             memoryGB: plan.memoryGB,
             diskGB: plan.diskGB,
             cpuCount: plan.cpuCount,
-            executableRegion: plan.executableRegion,
+            perCoreRegionMB: plan.perCoreRegion.rawValue,
             flavour: plan.flavour,
             guestPort: LocalMachineRecord.defaultGuestPort,
             hostPort: LocalPortAllocator.freePort(),

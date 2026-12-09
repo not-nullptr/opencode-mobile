@@ -4,7 +4,8 @@ import UIKit
 
 /// One installed machine: its state, how a client app pairs with it, its console and its settings.
 ///
-/// It draws inside `LocalRootView`'s stack, so it has no navigation container of its own.
+/// It draws as a list inside `LocalRootView`'s navigation stack, with the running/stopped action in
+/// a bar at the bottom so it is always reachable, however far the console is scrolled.
 struct LocalMachineScreen: View {
     let machine: LocalMachineRecord
 
@@ -12,170 +13,139 @@ struct LocalMachineScreen: View {
     @State private var preferences = LocalPreferences.shared
     @State private var isShowingSettings = false
     @State private var isShowingConsole = false
+    @State private var isConfirmingDelete = false
+
+    private var isRunning: Bool { host.state.isRunning || host.state == .booting }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            header
-            if host.state.isRunning {
-                pairingCard
+        List {
+            statusSection
+            if host.state.isRunning, let password = host.password(for: machine) {
+                pairingSection(password: password)
             }
             if !host.bootSteps.isEmpty {
-                stepsCard
+                stepsSection
             }
-            consoleCard
-            settingsCard
-            deleteButton
+            specificationSection
+            settingsSection
+            consoleSection
+            deleteSection
         }
+        .safeAreaInset(edge: .bottom) { bottomBar }
         .sheet(isPresented: $isShowingSettings) {
             LocalSettingsScreen()
         }
-    }
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Circle().fill(statusColor).frame(width: 9, height: 9)
-                Text(statusText).font(.headline)
+        .alert("Delete this machine?", isPresented: $isConfirmingDelete) {
+            Button("Keep it", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                host.stop()
+                host.remove(machineID: machine.id)
             }
-            Text(machine.displayName).font(.title3.weight(.semibold))
-            Text(
-                "\(machine.memoryGB) GB of memory · \(machine.cpus) CPUs · \(machine.diskGB) GB disk · "
-                    + "\(machine.executableRegion.label) of JIT code"
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-
-            if host.state.isRunning || host.state == .booting {
-                Button(role: .destructive) {
-                    host.stop()
-                } label: {
-                    Text("Stop").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            } else {
-                Button {
-                    host.start(machineID: machine.id)
-                } label: {
-                    Text(host.jitAvailable == false ? "Start anyway" : "Start").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(host.isBusy)
-            }
-
-            if host.jitAvailable == false {
-                Text(
-                    "This process has no JIT. Starting the guest would end the app rather than fail, "
-                        + "so start again from LiveContainer with JIT enabled."
-                )
-                .font(.footnote)
-                .foregroundStyle(.orange)
-            }
-
-            if case let .failed(message) = host.state {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
+        } message: {
+            Text("Its disk image, the guest's files and the server's password are removed from this device. It cannot be undone.")
         }
     }
 
-    private var pairingCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Pair with opencode mobile").font(.headline)
+    // MARK: - Status
+
+    private var statusSection: some View {
+        Section {
+            LabeledContent("Status") {
+                HStack(spacing: 6) {
+                    Circle().fill(statusColor).frame(width: 8, height: 8)
+                    Text(statusText)
+                }
+            }
+            if host.state.isRunning {
+                LabeledContent("Address") {
+                    Text(host.baseURL(for: machine)).monospaced().font(.footnote)
+                }
+            }
+        } header: {
+            Text(machine.displayName)
+        } footer: {
+            statusFooter
+        }
+    }
+
+    @ViewBuilder
+    private var statusFooter: some View {
+        if host.jitAvailable == false {
+            Text(
+                "This process has no JIT, so the guest cannot run: starting it would end the app "
+                    + "rather than fail. Start again from LiveContainer with JIT enabled."
+            )
+            .foregroundStyle(.orange)
+        } else if case let .failed(message) = host.state {
+            Text(message).foregroundStyle(.red)
+        }
+    }
+
+    private var pairingSection: some View {
+        Section {
+            if let payload = host.pairingPayload(for: machine),
+               let image = LocalQRCode.image(for: payload) {
+                Image(uiImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 200)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .accessibilityLabel("Pairing code for opencode mobile")
+            }
+            Button {
+                UIPasteboard.general.string = host.baseURL(for: machine)
+            } label: {
+                LabeledContent("Copy address") {
+                    Image(systemName: "doc.on.doc")
+                }
+            }
+            Button {
+                UIPasteboard.general.string = password
+            } label: {
+                LabeledContent("Copy password") {
+                    Image(systemName: "doc.on.doc")
+                }
+            }
+        } header: {
+            Text("Pair with opencode mobile")
+        } footer: {
             Text(
                 "The guest's server is on this device at \(host.baseURL(for: machine)). Scan this in "
-                    + "opencode mobile's pairing scanner, or copy the address and password."
+                    + "opencode mobile's pairing scanner, or add the address and password by hand."
             )
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-
-            if let password = host.password(for: machine) {
-                if let payload = host.pairingPayload(for: machine),
-                   let image = LocalQRCode.image(for: payload) {
-                    Image(uiImage: image)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 200)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityLabel("Pairing code for opencode mobile")
-                }
-                HStack {
-                    Button("Copy address") {
-                        UIPasteboard.general.string = host.baseURL(for: machine)
-                    }
-                    Button("Copy password") {
-                        UIPasteboard.general.string = password
-                    }
-                }
-                .buttonStyle(.bordered)
-                .font(.footnote)
-            }
         }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var stepsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("The guest is getting ready").font(.headline)
+    private var stepsSection: some View {
+        Section {
             ForEach(Array(host.bootSteps.enumerated()), id: \.offset) { _, step in
                 Label(step, systemImage: "checkmark.circle")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("Starting the guest")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var consoleCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                isShowingConsole.toggle()
-            } label: {
-                HStack {
-                    Text("Serial console").font(.headline)
-                    Spacer()
-                    Image(systemName: isShowingConsole ? "chevron.up" : "chevron.down")
-                }
+    private var specificationSection: some View {
+        Section("This machine") {
+            LabeledContent("Memory") { Text("\(machine.memoryGB) GB") }
+            LabeledContent("CPUs") { Text("\(machine.cpus)").monospacedDigit() }
+            LabeledContent("Code region") {
+                Text("\(machine.regionMB) MB (\(machine.perCoreRegion.label) each)").monospacedDigit()
             }
-            .buttonStyle(.plain)
-
-            if isShowingConsole {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(host.consoleLines.enumerated()), id: \.offset) { index, line in
-                                Text(line)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .id(index)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(height: 220)
-                    .onChange(of: host.consoleLines.count) { _, count in
-                        proxy.scrollTo(count - 1, anchor: .bottom)
-                    }
-                }
-            } else if let last = host.consoleLines.last {
-                Text(last)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
+            LabeledContent("Disk") { Text("\(machine.diskGB) GB") }
+            LabeledContent("Server") { Text(machine.flavour.title) }
         }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var settingsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Machine").font(.headline)
+    // MARK: - Settings
 
+    private var settingsSection: some View {
+        Section {
             Picker("Memory limit", selection: Binding(
                 get: { machine.memoryGB },
                 set: { host.setMemoryGB($0, for: machine.id) }
@@ -184,69 +154,146 @@ struct LocalMachineScreen: View {
                     Text("\(gigabytes) GB").tag(gigabytes)
                 }
             }
-            Text("The guest reads its memory as it boots, so a change applies at the next start.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
-            Picker("CPUs", selection: Binding(
-                get: { machine.cpus },
-                set: { host.setCPUCount($0, for: machine.id) }
-            )) {
-                ForEach(LocalVMOptions.cpuChoices, id: \.self) { cpus in
-                    Text("\(cpus)").tag(cpus)
+            VStack(alignment: .leading, spacing: 6) {
+                LabeledContent("CPUs") {
+                    Text("\(machine.cpus)").monospacedDigit()
                 }
-            }
-            Text("Applies at the next start.")
-                .font(.caption)
+                Slider(
+                    value: Binding(
+                        get: { Double(machine.cpus) },
+                        set: { host.setCPUCount(Int($0.rounded()), for: machine.id) }
+                    ),
+                    in: Double(cpuRange.lowerBound)...Double(cpuRange.upperBound),
+                    step: 1
+                )
+                HStack {
+                    Text("\(cpuRange.lowerBound)")
+                    Spacer()
+                    Text("\(cpuRange.upperBound) (this device)").monospacedDigit()
+                }
+                .font(.caption2)
                 .foregroundStyle(.secondary)
+            }
 
-            Picker("JIT code region", selection: Binding(
-                get: { machine.executableRegion },
-                set: { host.setExecutableRegion($0, for: machine.id) }
+            Picker("Code region per CPU", selection: Binding(
+                get: { machine.perCoreRegion },
+                set: { host.setPerCoreRegion($0, for: machine.id) }
             )) {
-                ForEach(ExecutableRegionSize.allCases) { size in
+                ForEach(PerCoreRegionSize.allCases) { size in
                     Text(size.label).tag(size)
                 }
             }
-            Text(LocalRegionNote.text(region: machine.executableRegion, cpus: machine.cpus))
-                .font(.caption)
-                .foregroundStyle(
-                    LocalRegionNote.isUsable(region: machine.executableRegion, cpus: machine.cpus)
-                        ? .secondary : .red
-                )
+            .pickerStyle(.segmented)
 
-            Toggle("Keep running with silent audio", isOn: $preferences.keepAliveWithAudio)
-                .onChange(of: preferences.keepAliveWithAudio) { _, _ in
-                    LocalKeepAlive.shared.preferencesChanged()
+            LabeledContent("Code region in total") {
+                Text(LocalRegionNote.total(perCore: machine.perCoreRegion, cpus: machine.cpus))
+                    .monospacedDigit()
+            }
+        } header: {
+            Text("Machine settings")
+        } footer: {
+            Text(
+                LocalRegionNote.text(perCore: machine.perCoreRegion, cpus: machine.cpus)
+                    + " Memory and CPU changes apply at the next start."
+            )
+        }
+    }
+
+    private var consoleSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $isShowingConsole) {
+                consoleText
+            } label: {
+                LabeledContent("Serial console") {
+                    Text("\(host.consoleLines.count) lines").monospacedDigit()
                 }
-            Text("Plays silence in the background so the guest keeps running when you leave the app.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let error = LocalKeepAlive.shared.audioError {
-                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        } footer: {
+            if !isShowingConsole, let last = host.consoleLines.last {
+                Text(last).font(.system(size: 11, design: .monospaced))
+            }
+        }
+    }
+
+    private var consoleText: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(host.consoleLines.enumerated()), id: \.offset) { index, line in
+                        Text(line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .id(index)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 220)
+            .onChange(of: host.consoleLines.count) { _, count in
+                guard count > 0 else { return }
+                proxy.scrollTo(count - 1, anchor: .bottom)
+            }
+        }
+    }
+
+    private var deleteSection: some View {
+        Section {
+            Button(role: .destructive) {
+                isConfirmingDelete = true
+            } label: {
+                Text("Delete this machine and its disk")
+            }
+        }
+    }
+
+    // MARK: - Action bar
+
+    private var bottomBar: some View {
+        HStack(spacing: 12) {
+            if isRunning {
+                Button(role: .destructive) {
+                    host.stop()
+                } label: {
+                    Label("Stop", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+            } else {
+                Button {
+                    host.start(machineID: machine.id)
+                } label: {
+                    Label("Start", systemImage: "play.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(host.isBusy || host.jitAvailable == false)
             }
 
-            Toggle("Show the agent in Picture in Picture", isOn: $preferences.showAgentInPictureInPicture)
-                .onChange(of: preferences.showAgentInPictureInPicture) { _, _ in
-                    LocalKeepAlive.shared.preferencesChanged()
-                }
-            Text("Floats the current turn over other apps while the machine runs.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Button {
+                isShowingSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.body)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .accessibilityLabel("All settings")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(.bar)
     }
 
-    private var deleteButton: some View {
-        Button(role: .destructive) {
-            host.remove(machineID: machine.id)
-        } label: {
-            Text("Delete this machine and its disk").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-    }
+    // MARK: - Values
+
+    private var cpuRange: ClosedRange<Int> { LocalVMOptions.cpuRange() }
 
     private var statusColor: Color {
         switch host.state {
@@ -271,47 +318,90 @@ struct LocalMachineScreen: View {
     }
 }
 
-/// What a new install is built with.
+/// What a new install is built with, and the two keep-alives.
 struct LocalSettingsScreen: View {
     @State private var preferences = LocalPreferences.shared
     @Environment(\.dismiss) private var dismiss
 
+    private var cpuRange: ClosedRange<Int> { LocalVMOptions.cpuRange() }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section("New machines") {
+            List {
+                Section {
                     Picker("Memory limit", selection: $preferences.memoryGB) {
                         ForEach(LocalVMOptions.memoryChoicesGB, id: \.self) { gigabytes in
                             Text("\(gigabytes) GB").tag(gigabytes)
                         }
                     }
-                    Picker("CPUs", selection: $preferences.cpuCount) {
-                        ForEach(LocalVMOptions.cpuChoices, id: \.self) { cpus in
-                            Text("\(cpus)").tag(cpus)
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("CPUs") {
+                            Text("\(preferences.cpuCount)").monospacedDigit()
                         }
+                        Slider(
+                            value: Binding(
+                                get: { Double(preferences.cpuCount) },
+                                set: { preferences.cpuCount = Int($0.rounded()) }
+                            ),
+                            in: Double(cpuRange.lowerBound)...Double(cpuRange.upperBound),
+                            step: 1
+                        )
+                        HStack {
+                            Text("\(cpuRange.lowerBound)")
+                            Spacer()
+                            Text("\(cpuRange.upperBound) (this device)").monospacedDigit()
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
-                    Picker("JIT code region", selection: $preferences.executableRegion) {
-                        ForEach(ExecutableRegionSize.allCases) { size in
+                    Picker("Code region per CPU", selection: $preferences.perCoreRegion) {
+                        ForEach(PerCoreRegionSize.allCases) { size in
                             Text(size.label).tag(size)
                         }
                     }
+                    .pickerStyle(.segmented)
                     Picker("Server in the guest", selection: $preferences.flavour) {
                         ForEach(GuestServerSettings.Flavour.allCases, id: \.self) { flavour in
-                            Text(flavour == .official ? "opencode server" : "ocd").tag(flavour)
+                            Text(flavour.title).tag(flavour)
                         }
                     }
+                } header: {
+                    Text("New machines")
+                } footer: {
+                    Text(LocalRegionNote.text(perCore: preferences.perCoreRegion, cpus: preferences.cpuCount))
                 }
 
-                Section("While a machine runs") {
+                Section {
                     Toggle("Keep running with silent audio", isOn: $preferences.keepAliveWithAudio)
-                    Toggle("Show the agent in Picture in Picture", isOn: $preferences.showAgentInPictureInPicture)
+                        .onChange(of: preferences.keepAliveWithAudio) { _, _ in
+                            LocalKeepAlive.shared.preferencesChanged()
+                        }
+                    if let error = LocalKeepAlive.shared.audioError {
+                        Text(error).font(.footnote).foregroundStyle(.red)
+                    }
+                    Toggle(
+                        "Show the agent in Picture in Picture",
+                        isOn: $preferences.showAgentInPictureInPicture
+                    )
+                    .onChange(of: preferences.showAgentInPictureInPicture) { _, _ in
+                        LocalKeepAlive.shared.preferencesChanged()
+                    }
+                } header: {
+                    Text("While a machine runs")
+                } footer: {
+                    Text(
+                        "Silence in a background audio session keeps the guest running once you leave "
+                            + "the app; the window floats the agent's current turn over other apps. "
+                            + "Both are outside what the App Store allows, which this app does not "
+                            + "aim for."
+                    )
                 }
 
                 Section {
                     Text(
-                        "This app runs a real arm64 Linux in a virtual machine on this device, entirely "
-                            + "on it. It needs JIT, which iOS gives only to a process a debugger has "
-                            + "attached: start it from LiveContainer with JIT enabled."
+                        "This app runs a real arm64 Linux in a virtual machine on this device, "
+                            + "entirely on it. It needs JIT, which iOS gives only to a process a "
+                            + "debugger has attached: start it from LiveContainer with JIT enabled."
                     )
                     .font(.footnote)
                 }

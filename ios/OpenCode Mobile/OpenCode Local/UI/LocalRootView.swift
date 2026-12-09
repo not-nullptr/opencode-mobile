@@ -1,35 +1,29 @@
 import SwiftUI
+import UIKit
 
 /// The app's root: one screen that always draws, with the machine under it.
 ///
-/// It is deliberately plain — a background colour, text and a button, no list components, no
-/// environment the rest of the app has to provide — because it is also the diagnostic when the rest
-/// of the app shows nothing. If this screen is black, the app is not the thing that failed to draw.
+/// It stays plain — a title, a one-line status strip and the screen that fits — because it is also
+/// the diagnostic when the rest of the app shows nothing. If this screen is black, the app is not the
+/// thing that failed to draw.
 struct LocalRootView: View {
     @State private var host = LocalMachineHost.shared
     @State private var isShowingLog = false
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color(uiColor: .systemBackground).ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        diagnostics
-                        content
-                    }
-                    .padding(20)
-                }
-            }
-            .navigationTitle("opencode local")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(isShowingLog ? "Hide log" : "Log") {
-                        isShowingLog.toggle()
+            content
+                .navigationTitle("opencode local")
+                .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .top, spacing: 0) { statusStrip }
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Log") { isShowingLog = true }
                     }
                 }
-            }
+                .sheet(isPresented: $isShowingLog) {
+                    LocalLogSheet()
+                }
         }
         .background {
             // The Picture in Picture window needs its layer in the view hierarchy to float, and only
@@ -51,45 +45,35 @@ struct LocalRootView: View {
         }
     }
 
-    /// What this process is and what it can do, first on the screen: the two facts that explain most
-    /// of what can go wrong before the guest ever runs.
-    private var diagnostics: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(jitLine, systemImage: host.jitAvailable == true ? "bolt.fill" : "bolt.slash")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(host.jitAvailable == true ? .green : .orange)
-            Text("iOS reports \(ProcessInfo.processInfo.operatingSystemVersionString) · app build \(Self.build)")
+    /// The two facts that explain most of what goes wrong before the guest runs, held above the
+    /// content so they stay visible while the list scrolls.
+    private var statusStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: host.jitAvailable == true ? "bolt.fill" : "bolt.slash")
+                .font(.caption.weight(.semibold))
+            Text(jitLine)
                 .font(.caption)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text(Self.build)
+                .font(.caption2)
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
-            if isShowingLog {
-                logTail
-            }
         }
+        .foregroundStyle(host.jitAvailable == true ? Color.green : Color.orange)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var jitLine: String {
         switch host.jitAvailable {
-        case .some(true): "JIT is enabled for this process"
-        case .some(false): "No JIT: the guest cannot run until this app is started with it"
-        case .none: "JIT could not be determined"
+        case .some(true): "JIT enabled — the guest can run"
+        case .some(false): "No JIT — start from LiveContainer with JIT on"
+        case .none: "JIT state unknown"
         }
-    }
-
-    private var logTail: some View {
-        let lines = Array(LocalLog.recent.suffix(60))
-        return Group {
-            if lines.isEmpty {
-                Text("Nothing logged yet.")
-            } else {
-                Text(lines.joined(separator: "\n"))
-            }
-        }
-        .font(.system(size: 10, design: .monospaced))
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -107,4 +91,40 @@ struct LocalRootView: View {
         let number = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(number))"
     }
+}
+
+/// The app's own log, in full, with a way to take it away.
+///
+/// It holds identifiers and state changes only — no server content, no passwords — so it is safe to
+/// paste into an issue.
+private struct LocalLogSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(lines.isEmpty ? "Nothing logged yet." : lines.joined(separator: "\n"))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+            }
+            .navigationTitle("Log")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Copy") {
+                        UIPasteboard.general.string = lines.joined(separator: "\n")
+                    }
+                    .disabled(lines.isEmpty)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var lines: [String] { Array(LocalLog.recent) }
 }
