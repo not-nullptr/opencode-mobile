@@ -237,6 +237,11 @@ struct LocalInstallScreen: View {
         }
     }
 
+    private var imageTitle: String {
+        guard let image = selectedImage else { return "The image" }
+        return "\(image.name) \(image.version)"
+    }
+
     private var installTitle: String {
         guard let name = selectedImage?.name else { return "Install" }
         return "Install \(name)"
@@ -269,8 +274,10 @@ struct LocalInstallScreen: View {
 
     private var stageDetail: String {
         switch installer.stage {
-        case let .downloading(name, fraction):
-            "\(name) · \(downloadedText(fraction)) · \(Int(fraction * 100))% · keep the app open"
+        case let .downloading(_, fraction):
+            // The distro, not the release asset: the file name says nothing to a person, and the
+            // bytes below are the whole download, which is what the bar shows.
+            "\(imageTitle) · \(downloadedText(fraction)) · \(Int(fraction * 100))% · keep the app open"
         case let .unpacking(fraction):
             "Expanding the disk image · \(Int(fraction * 100))% · keep the app open"
         case .seeding:
