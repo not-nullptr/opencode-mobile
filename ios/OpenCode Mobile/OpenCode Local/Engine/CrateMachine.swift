@@ -57,7 +57,8 @@ final class CrateMachine {
     /// The engine allows one machine per process, so a second attempt fails before it starts.
     private static var isLive = false
 
-    private var machine: UnsafeMutablePointer<crate_machine>?
+    /// `crate_machine` is an opaque C struct, so Swift sees the engine's handle, not its fields.
+    private var machine: OpaquePointer?
     private var region: ExecutableRegion?
     /// Written from the engine's own threads, so it is reached under `consoleLock` rather than
     /// through the main actor.
@@ -130,7 +131,7 @@ final class CrateMachine {
         try check(addConsole(to: config), "console")
         try check(addStateCallback(to: config), "state callback")
 
-        var machine: UnsafeMutablePointer<crate_machine>?
+        var machine: OpaquePointer?
         try check(crate_machine_create(config, &machine), "machine")
         guard let machine else {
             throw CrateMachineError.engine(status: "machine", message: "the engine returned no machine")
