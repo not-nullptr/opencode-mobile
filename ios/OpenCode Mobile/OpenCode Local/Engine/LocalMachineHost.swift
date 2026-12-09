@@ -50,6 +50,11 @@ final class LocalMachineHost {
     private(set) var isBusy = false
     /// The protocol the server inside the guest answered with, once it did.
     private(set) var detectedProtocol: ServerProtocol?
+    /// The installed machines, mirrored out of `LocalMachineStore`.
+    ///
+    /// The store is not observable on its own, and it is the screen's data: keeping a copy here means
+    /// an install, a delete or a changed memory limit redraws the screen that made it.
+    private(set) var machines: [LocalMachineRecord] = []
 
     @ObservationIgnored private var machine: CrateMachine?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
@@ -60,11 +65,18 @@ final class LocalMachineHost {
     /// How long to keep looking for the server on the forwarded port, at 4 s intervals.
     private static let probeAttempts = 150
 
+    private init() {
+        machines = store.records
+    }
+
     // MARK: - Machines
 
-    var machines: [LocalMachineRecord] { store.records }
-
     func machine(id: String) -> LocalMachineRecord? { store.record(id: id) }
+
+    /// Copies the store's records into the observed state after every change to them.
+    private func refreshMachines() {
+        machines = store.records
+    }
 
     /// The machine a person most likely wants: the one that is running, else the newest install.
     var currentMachine: LocalMachineRecord? {
@@ -76,6 +88,7 @@ final class LocalMachineHost {
     func install(_ plan: LocalInstallPlan, with installer: DistroInstaller) async throws -> LocalMachineRecord {
         let record = try await installer.install(plan)
         store.upsert(record)
+        refreshMachines()
         return record
     }
 
@@ -105,6 +118,7 @@ final class LocalMachineHost {
         if !LocalPortAllocator.isFree(port: record.hostPort) {
             startable.hostPort = LocalPortAllocator.freePort()
             store.upsert(startable)
+            refreshMachines()
         }
 
         isBusy = true
@@ -140,6 +154,7 @@ final class LocalMachineHost {
             var started = startable
             started.lastBootedAt = Date()
             store.upsert(started)
+            refreshMachines()
             LocalKeepAlive.shared.machineDidStart(record: started)
             watchForServer(started)
         } catch {
@@ -169,6 +184,7 @@ final class LocalMachineHost {
         if runningMachineID == machineID { stop() }
         do {
             try store.remove(id: machineID)
+            refreshMachines()
         } catch {
             state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
@@ -179,6 +195,7 @@ final class LocalMachineHost {
         guard var record = store.record(id: machineID) else { return }
         record.memoryGB = gigabytes
         store.upsert(record)
+        refreshMachines()
     }
 
     /// Writes the executable region size; the machine applies it at the next start.
@@ -186,6 +203,7 @@ final class LocalMachineHost {
         guard var record = store.record(id: machineID) else { return }
         record.executableRegion = region
         store.upsert(record)
+        refreshMachines()
     }
 
     // MARK: - Connection details
