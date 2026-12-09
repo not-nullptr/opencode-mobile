@@ -1,8 +1,10 @@
 # Builds and tests opencode local, the app that runs a Linux machine on the device.
 #
-# It is separate from iOS Checks because it cannot run on a macOS machine without a device: the
-# build is for arm64 and the engine it links has no x86_64 slice. The self-hosted runner the other
-# iOS workflows use is not reachable from a fork, so this one runs on a GitHub-hosted macOS runner.
+# Building and testing are separate jobs on purpose: a build takes about a minute and a simulator
+# test run about ten, so a compile error is reported in a minute and the long job never starts.
+#
+# This cannot run on the repository's self-hosted macOS runner from a fork, so it uses a GitHub-hosted
+# one, and it builds only for arm64: the engine it links has no x86_64 slice.
 name: Local iOS Checks
 
 on:
@@ -26,7 +28,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: ios/OpenCode Mobile
@@ -50,17 +52,6 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO
 
-      # An iPhone simulator, whichever the runner's Xcode ships, rather than a device name that
-      # only exists on one machine's Xcode.
-      - name: Select an iPhone simulator
-        id: simulator
-        working-directory: .
-        run: bash .github/scripts/select-ios-simulator.sh
-
-      - name: Run the unit tests
-        run: |
-          xcodebuild test             -project "OpenCode Local.xcodeproj"             -scheme "OpenCode Local"             -configuration Debug             -destination "${{ steps.simulator.outputs.destination }}"             -derivedDataPath "$RUNNER_TEMP/DerivedData"             -only-testing:"OpenCode LocalTests"             CODE_SIGNING_ALLOWED=NO
-
       # An unsigned IPA, for signing with a free account and installing with LiveContainer or
       # SideStore. JIT comes from the signer, so this app does not carry an enabling helper of its own.
       - name: Package an unsigned IPA
@@ -78,3 +69,35 @@ jobs:
           name: opencode-local-unsigned-ipa
           path: ${{ runner.temp }}/opencode-local-unsigned.ipa
           retention-days: 14
+
+  tests:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios/OpenCode Mobile
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the VM engine
+        run: bash scripts/fetch-crate.sh
+
+      # An iPhone simulator, whichever the runner's Xcode ships, rather than a device name that
+      # only exists on one machine's Xcode.
+      - name: Select an iPhone simulator
+        id: simulator
+        working-directory: .
+        run: bash .github/scripts/select-ios-simulator.sh
+
+      - name: Run the unit tests
+        run: |
+          xcodebuild test \
+            -project "OpenCode Local.xcodeproj" \
+            -scheme "OpenCode Local" \
+            -configuration Debug \
+            -destination "${{ steps.simulator.outputs.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -only-testing:"OpenCode LocalTests" \
+            CODE_SIGNING_ALLOWED=NO

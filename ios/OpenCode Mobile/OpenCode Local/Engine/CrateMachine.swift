@@ -83,10 +83,12 @@ final class CrateMachine {
     func start(_ configuration: CrateMachineConfiguration) throws {
         guard !Self.isLive else { throw CrateMachineError.alreadyRunning }
 
-        let region = try ExecutableRegion(bytes: configuration.executableRegionBytes)
-        guard region.verifyExecution() else {
+        // Asked before anything is mapped or run: a process without JIT does not fail politely, it
+        // is killed for executing an unsigned page.
+        if ExecutableRegion.isJITEnabled() == false {
             throw ExecutableRegionError.noExecutableMemory(errno: EPERM)
         }
+        let region = try ExecutableRegion(bytes: configuration.executableRegionBytes)
         self.region = region
 
         guard let config = crate_config_new("virt") else {

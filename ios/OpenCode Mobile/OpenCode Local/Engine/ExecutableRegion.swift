@@ -55,25 +55,30 @@ final class ExecutableRegion {
         munmap(executable, Int(bytes))
     }
 
-    /// Proves the region really runs: writes the arm64 for `mov w0, #42; ret`, calls it, and checks
-    /// what comes back. A mapping that cannot run code fails here instead of inside the engine.
-    @discardableResult
-    func verifyExecution() -> Bool {
-        let code: [UInt32] = [
-            0x5280_0540, // mov w0, #42
-            0xD65F_03C0, // ret
-        ]
-        let target = executable.assumingMemoryBound(to: UInt32.self)
-        for (index, instruction) in code.enumerated() {
-            target[index] = instruction
-        }
-        // The icache does not see the stores above until it is told to; without this the call runs
-        // whatever was in the fresh page.
-        sys_icache_invalidate(executable, code.count * MemoryLayout<UInt32>.size)
-        let run = unsafeBitCast(executable, to: (@convention(c) () -> Int32).self)
-        return run() == 42
+    /// Whether this process may run code it writes.
+    ///
+    /// `nil` means the question could not be answered. There is deliberately no self-test that writes
+    /// an instruction and calls it: when the process is not really JIT-enabled, iOS does not fail the
+    /// call, it kills the process with `CODESIGNING / Invalid Page`, which is exactly what a launch
+    /// crash loop looked like. The code-signing flag is the only safe signal.
+    ///
+    /// A debugger attached to this process (LiveContainer through StikDebug's `legacy.js`, or any
+    /// sideload tool that attaches one) sets `CS_DEBUGGED`, and that is what makes generated pages
+    /// executable. `get-task-allow` in the signature is the same permission, granted from the other
+    /// direction.
+    static func isJITEnabled() -> Bool? {
+        var flags: UInt32 = 0
+        let read = csops(getpid(), 0 /* CS_OPS_STATUS */, &flags, MemoryLayout<UInt32>.size)
+        guard read == 0 else { return nil }
+        let debugged: UInt32 = 0x0100_0000 // CS_DEBUGGED
+        let getTaskAllow: UInt32 = 0x0000_0002 // CS_GET_TASK_ALLOW
+        return flags & (debugged | getTaskAllow) != 0
     }
 }
+
+/// `csops` from libkern, which Swift does not surface: it reports this process's code-signing flags.
+@_silgen_name("csops")
+private func csops(_ pid: Int32, _ operations: UInt32, _ buffer: UnsafeMutableRawPointer?, _ size: Int) -> Int32
 
 nonisolated enum ExecutableRegionError: Error, Equatable, LocalizedError {
     case tooSmall(UInt64)
@@ -90,11 +95,6 @@ nonisolated enum ExecutableRegionError: Error, Equatable, LocalizedError {
         }
     }
 }
-
-/// `sys_icache_invalidate` from libkern's `OSCacheControl.h`, which Swift does not import on iOS: the
-/// instruction cache has to be told about code written through a data pointer before it runs.
-@_silgen_name("sys_icache_invalidate")
-private func sys_icache_invalidate(_ start: UnsafeMutableRawPointer?, _ length: Int)
 
 extension Logger {
     /// The subsystem the local machine logs under, beside the app's other loggers.

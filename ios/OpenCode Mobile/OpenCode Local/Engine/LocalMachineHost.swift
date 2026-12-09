@@ -58,8 +58,18 @@ final class LocalMachineHost {
 
     @ObservationIgnored private var machine: CrateMachine?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
+    /// One automatic start per launch: the screen's `.task` can run again, and a second attempt after
+    /// a refusal would only defeat the refusal.
+    @ObservationIgnored private var hasAttemptedAutoStart = false
     @ObservationIgnored private let store = LocalMachineStore.shared
     @ObservationIgnored private let preferences = LocalPreferences.shared
+
+    /// Set while a machine is starting and cleared once it has stayed up for a moment: a launch that
+    /// finds it still set knows the last start ended in a crash, which is what a process without JIT
+    /// does when it runs guest code.
+    private static let startInFlightKey = "local_machine_starting"
+    /// How long a machine has to stay up before its start counts as one that did not crash.
+    private static let startSettledSeconds = 5
 
     private static let maximumConsoleLines = 400
     /// How long to keep looking for the server on the forwarded port, at 4 s intervals.
@@ -79,9 +89,16 @@ final class LocalMachineHost {
     }
 
     /// The machine a person most likely wants: the one that is running, else the newest install.
+    ///
+    /// Read out of the observed `machines`, not the store: the store is invisible to SwiftUI, so the
+    /// screen would keep showing the install form after an install finished.
     var currentMachine: LocalMachineRecord? {
-        runningMachineID.flatMap(store.record(id:)) ?? store.records.first
+        runningMachineID.flatMap { id in machines.first { $0.id == id } } ?? machines.first
     }
+
+    /// Whether this process may run generated code, or `nil` when that cannot be told. The machine
+    /// screen warns on `false` before a start that would kill the app.
+    var jitAvailable: Bool? { ExecutableRegion.isJITEnabled() }
 
     /// Installs a distro and keeps the record it produces.
     @discardableResult
@@ -93,9 +110,30 @@ final class LocalMachineHost {
     }
 
     /// Starts the last machine on launch, so the app's reason to exist is one tap from the home
-    /// screen rather than a manual start every time.
+    /// screen rather than a manual start every time — unless the last start crashed, or this process
+    /// plainly has no JIT, either of which would only turn the launch into another crash.
     func startLastMachineIfNeeded() {
-        guard state == .stopped, machine == nil, let record = store.records.first else { return }
+        guard !hasAttemptedAutoStart else { return }
+        hasAttemptedAutoStart = true
+        guard state == .stopped, machine == nil, let record = machines.first else { return }
+
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: Self.startInFlightKey) {
+            defaults.set(false, forKey: Self.startInFlightKey)
+            state = .failed(
+                "The last start ended in a crash, so the machine was left stopped. The guest's code "
+                    + "only runs in a process with JIT: open this app from LiveContainer with JIT "
+                    + "enabled, then tap Start."
+            )
+            return
+        }
+        guard jitAvailable != false else {
+            state = .failed(
+                "This process has no JIT, so the guest's code could not run and starting it would "
+                    + "end the app. Start the app from LiveContainer with JIT enabled."
+            )
+            return
+        }
         start(machineID: record.id)
     }
 
@@ -124,6 +162,9 @@ final class LocalMachineHost {
         isBusy = true
         state = .booting
         runningMachineID = startable.id
+        // Written before the engine touches guest code: if the process has no JIT, iOS kills it here
+        // rather than returning an error, and the next launch has to know that happened.
+        UserDefaults.standard.set(true, forKey: Self.startInFlightKey)
         consoleLines = []
         bootSteps = []
         detectedProtocol = nil
@@ -157,12 +198,23 @@ final class LocalMachineHost {
             refreshMachines()
             LocalKeepAlive.shared.machineDidStart(record: started)
             watchForServer(started)
+            settleStart()
         } catch {
             machine.stop()
             self.machine = nil
             runningMachineID = nil
             isBusy = false
             state = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+        }
+    }
+
+    /// Clears the in-flight marker once the machine has stayed up for a few seconds, so only a start
+    /// that really did end the process leaves it behind.
+    private func settleStart() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.startSettledSeconds))
+            guard let self, self.machine != nil else { return }
+            UserDefaults.standard.set(false, forKey: Self.startInFlightKey)
         }
     }
 
