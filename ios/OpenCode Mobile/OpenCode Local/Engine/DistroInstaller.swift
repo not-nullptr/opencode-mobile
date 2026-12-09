@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import os
 
 /// What an install is asked for, before anything is downloaded.
@@ -19,6 +20,7 @@ nonisolated struct LocalInstallPlan: Sendable {
 /// `LocalMachineHost` writes the record once this returns. Every step is resumable by starting
 /// again, not by continuing a partial file, so a cancelled or failed install leaves a directory that
 /// the next attempt replaces.
+@Observable
 final class DistroInstaller {
     nonisolated enum Stage: Equatable, Sendable {
         case idle

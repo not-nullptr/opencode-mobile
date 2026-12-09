@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The app's only screen: the machine, its state, the way a client app pairs with it, and the way
 /// to install one when there is none.

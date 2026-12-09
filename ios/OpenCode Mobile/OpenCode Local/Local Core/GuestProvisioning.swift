@@ -7,7 +7,7 @@ import Foundation
 /// a log line the app or the guest prints.
 nonisolated struct GuestServerSettings: Equatable, Sendable {
     /// Which server distribution the guest installs.
-    nonisolated enum Flavour: String, CaseIterable, Sendable {
+    nonisolated enum Flavour: String, CaseIterable, Codable, Sendable {
         /// The published opencode server: Node.js from the distro, then `opencode-ai` from npm.
         case official
         /// The Rust `ocd` build of opencode v2, fetched or built in the guest.
