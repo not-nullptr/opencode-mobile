@@ -18,7 +18,7 @@ nonisolated enum LocalLog {
         URL.documentsDirectory.appending(path: fileName)
     }
 
-    /// Appends one line, stamped, to memory, to the file and to `os.Logger`.
+/// Appends one line, stamped, to memory, to the file and to `os.Logger`.
     static func write(_ message: String) {
         let line = Self.stamp() + " " + message
         lock.lock()
@@ -41,4 +41,11 @@ nonisolated enum LocalLog {
         formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter.string(from: Date())
     }
+}
+
+/// The app's own `os.Logger`, under one subsystem so a stream can be filtered to it.
+///
+/// `nonisolated` because the engine's callbacks and the keep-alives log from outside the main actor.
+extension Logger {
+    nonisolated static let local = Logger(subsystem: "dev.opencode.mobile.local", category: "local")
 }
