@@ -104,6 +104,12 @@ struct LocalInstallScreen: View {
                 }
             }
 
+            Picker("CPUs", selection: $preferences.cpuCount) {
+                ForEach(LocalVMOptions.cpuChoices, id: \.self) { cpus in
+                    Text("\(cpus)").tag(cpus)
+                }
+            }
+
             Picker("Disk size", selection: $preferences.diskGB) {
                 ForEach(diskChoices, id: \.self) { gigabytes in
                     Text("\(gigabytes) GB").tag(gigabytes)
@@ -118,13 +124,12 @@ struct LocalInstallScreen: View {
                     Text(size.label).tag(size)
                 }
             }
-            Text(
-                preferences.executableRegion.minimumCPUs > 1
-                    ? "A CPU's slice is at most 128 MB, so \(preferences.executableRegion.label) runs the guest on \(preferences.executableRegion.minimumCPUs) CPUs at least."
-                    : "How much executable memory the translator gets."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            Text(LocalRegionNote.text(region: preferences.executableRegion, cpus: preferences.cpuCount))
+                .font(.caption)
+                .foregroundStyle(
+                    LocalRegionNote.isUsable(region: preferences.executableRegion, cpus: preferences.cpuCount)
+                        ? .secondary : .red
+                )
 
             Picker("Server in the guest", selection: $preferences.flavour) {
                 ForEach(GuestServerSettings.Flavour.allCases, id: \.self) { flavour in
@@ -230,6 +235,7 @@ struct LocalInstallScreen: View {
             image: image,
             memoryGB: preferences.memoryGB,
             diskGB: preferences.diskGB,
+            cpuCount: preferences.cpuCount,
             executableRegion: preferences.executableRegion,
             flavour: preferences.flavour,
             serverPassword: LocalMachineSecret.generate()

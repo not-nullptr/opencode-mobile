@@ -20,6 +20,7 @@ final class LocalPreferences {
         static let showAgentInPiP = "local_show_agent_in_pip"
         static let executableRegion = "local_executable_region_mb"
         static let memoryGB = "local_memory_gb"
+        static let cpuCount = "local_cpu_count"
         static let diskGB = "local_disk_gb"
         static let flavour = "local_server_flavour"
         static let autoPair = "local_auto_pair"
@@ -52,6 +53,11 @@ final class LocalPreferences {
         didSet { defaults.set(diskGB, forKey: Key.diskGB) }
     }
 
+    /// The guest's CPU count for a new install.
+    var cpuCount: Int {
+        didSet { defaults.set(cpuCount, forKey: Key.cpuCount) }
+    }
+
     /// Which opencode server a new install puts in the guest.
     var flavour: GuestServerSettings.Flavour {
         didSet { defaults.set(flavour.rawValue, forKey: Key.flavour) }
@@ -69,6 +75,7 @@ final class LocalPreferences {
             Key.showAgentInPiP: false,
             Key.executableRegion: ExecutableRegionSize.default.rawValue,
             Key.memoryGB: LocalVMOptions.defaultMemoryGB,
+            Key.cpuCount: LocalVMOptions.defaultCPUCount(cores: ProcessInfo.processInfo.activeProcessorCount),
             Key.diskGB: LocalVMOptions.defaultDiskGB,
             Key.flavour: GuestServerSettings.Flavour.official.rawValue,
             Key.autoPair: true,
@@ -78,6 +85,7 @@ final class LocalPreferences {
         executableRegion = ExecutableRegionSize(rawValue: defaults.integer(forKey: Key.executableRegion))
             ?? .default
         memoryGB = defaults.integer(forKey: Key.memoryGB)
+        cpuCount = defaults.integer(forKey: Key.cpuCount)
         diskGB = defaults.integer(forKey: Key.diskGB)
         flavour = GuestServerSettings.Flavour(rawValue: defaults.string(forKey: Key.flavour) ?? "") ?? .official
         autoPair = defaults.bool(forKey: Key.autoPair)

@@ -14,6 +14,8 @@ nonisolated enum LocalVMOptions {
 
     static let defaultMemoryGB = 2
     static let defaultDiskGB = 16
+    /// CPU counts offered. A headless guest needs few, and each one costs a slice of the region.
+    static let cpuChoices = [1, 2, 3, 4, 6, 8]
 
     /// Room left for the app, SwiftUI and the engine's own allocations on top of the guest's RAM.
     static let hostReserveBytes: UInt64 = 768 << 20
@@ -43,11 +45,9 @@ nonisolated enum LocalVMOptions {
         return max(LocalEngineLimits.minimumMemoryBytes, aligned)
     }
 
-    /// How many CPUs the machine gets: the device's cores less one for the app, between two and
-    /// four, but never fewer than the executable region needs (see `ExecutableRegionSize`).
-    static func cpuCount(cores: Int, region: ExecutableRegionSize) -> Int {
-        let wanted = min(4, max(2, cores - 1))
-        return max(wanted, region.minimumCPUs)
+    /// What a new machine gets: the device's cores less one for the app, between one and four.
+    static func defaultCPUCount(cores: Int) -> Int {
+        min(4, max(1, cores - 1))
     }
 }
 
@@ -68,9 +68,11 @@ nonisolated enum LocalEngineLimits {
 /// How much executable memory the translator gets, the app's own executable-memory budget once the
 /// JIT has been enabled for the process.
 ///
-/// The engine splits the region between the CPUs and a CPU's slice is at most 128 MiB, so a larger
-/// region needs more CPUs: choosing 1024 MB means eight of them. `minimumCPUs` says so, and the
-/// machine view explains it where the choice is made.
+/// The region is the cache the translator writes guest code into, and the engine divides it equally
+/// between the CPUs: `crate_jit`'s `MAX_REGION` caps each CPU's slice at 128 MiB, because a
+/// translated block's branches only reach that far, and whatever is left over is mapped, resident
+/// and unused. So the CPU count and the region size are separate choices — as they are in the crate
+/// reference app — and a region larger than `cpus × 128 MiB` only costs memory.
 nonisolated enum ExecutableRegionSize: Int, CaseIterable, Identifiable, Codable, Sendable {
     case mb128 = 128
     case mb256 = 256
@@ -85,8 +87,25 @@ nonisolated enum ExecutableRegionSize: Int, CaseIterable, Identifiable, Codable,
 
     var bytes: UInt64 { UInt64(rawValue) << 20 }
 
-    /// The CPUs needed for every slice to stay within a branch's 128 MiB reach.
-    var minimumCPUs: Int { rawValue / 128 }
+    /// The CPUs a machine needs before it can use the whole region: a CPU's slice is at most
+    /// `LocalEngineLimits.maximumCPURegionBytes`, and the rest of the region would go unused.
+    var cpuCountToUseAll: Int { rawValue / 128 }
+
+    /// The bytes of the region the engine will actually use with `cpus` of them.
+    static func usableBytes(region: ExecutableRegionSize, cpus: Int) -> UInt64 {
+        let each = min(region.bytes / UInt64(max(1, cpus)), LocalEngineLimits.maximumCPURegionBytes)
+        return each * UInt64(max(1, cpus))
+    }
+
+    /// The bytes mapped, resident and never used, for the note that says so.
+    static func unusedBytes(region: ExecutableRegionSize, cpus: Int) -> UInt64 {
+        region.bytes - usableBytes(region: region, cpus: cpus)
+    }
+
+    /// Whether the engine can split the region at all: every CPU needs at least a megabyte.
+    static func fits(region: ExecutableRegionSize, cpus: Int) -> Bool {
+        region.bytes / UInt64(max(1, cpus)) >= LocalEngineLimits.minimumCPURegionBytes
+    }
 
     /// What a picker or a list shows.
     var label: String { "\(megabytes) MB" }

@@ -19,6 +19,9 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     var cmdline: String
     var memoryGB: Int
     var diskGB: Int
+    /// How many CPUs the guest runs on. Optional so a record written before this was a choice still
+    /// decodes; `cpus` then answers what the default would have been.
+    var cpuCount: Int?
     var executableRegion: ExecutableRegionSize
     var flavour: GuestServerSettings.Flavour
     /// The port the server listens on inside the guest.
@@ -28,6 +31,9 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     var username: String
     var installedAt: Date
     var lastBootedAt: Date?
+
+    /// The CPUs to start with.
+    var cpus: Int { cpuCount ?? min(4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1)) }
 
     var displayName: String {
         "\(distroName) \(version)"

@@ -85,10 +85,12 @@ final class CrateMachine {
 
         // Asked before anything is mapped or run: a process without JIT does not fail politely, it
         // is killed for executing an unsigned page.
-        if ExecutableRegion.isJITEnabled() == false {
-            throw ExecutableRegionError.noExecutableMemory(errno: EPERM)
+        let jit = ExecutableRegion.state()
+        guard jit.isReady else {
+            LocalLog.write("start refused: \(jit)")
+            throw LocalJITError.notReady(jit)
         }
-        let region = try ExecutableRegion(bytes: configuration.executableRegionBytes)
+        let region = try ExecutableRegion(bytes: Int(configuration.executableRegionBytes))
         self.region = region
 
         guard let config = crate_config_new("virt") else {
@@ -104,8 +106,10 @@ final class CrateMachine {
         try check(crate_config_set_cmdline(config, configuration.cmdline), "cmdline")
 
         // The executable region is the app's to prepare on iOS; the engine cannot map its own.
+        // Two addresses: code runs from one, the translator writes through the alias. The engine
+        // was given a region that may have been shrunk to fit below the debugger's reach.
         try check(
-            crate_config_set_jit_region(config, region.executable, region.writable, Int(region.bytes)),
+            crate_config_set_jit_region(config, region.executable, region.writable, region.bytes),
             "executable region"
         )
 

@@ -39,7 +39,7 @@ struct LocalMachineScreen: View {
             }
             Text(machine.displayName).font(.title3.weight(.semibold))
             Text(
-                "\(machine.memoryGB) GB of memory · \(machine.diskGB) GB disk · "
+                "\(machine.memoryGB) GB of memory · \(machine.cpus) CPUs · \(machine.diskGB) GB disk · "
                     + "\(machine.executableRegion.label) of JIT code"
             )
             .font(.subheadline)
@@ -188,6 +188,18 @@ struct LocalMachineScreen: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            Picker("CPUs", selection: Binding(
+                get: { machine.cpus },
+                set: { host.setCPUCount($0, for: machine.id) }
+            )) {
+                ForEach(LocalVMOptions.cpuChoices, id: \.self) { cpus in
+                    Text("\(cpus)").tag(cpus)
+                }
+            }
+            Text("Applies at the next start.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
             Picker("JIT code region", selection: Binding(
                 get: { machine.executableRegion },
                 set: { host.setExecutableRegion($0, for: machine.id) }
@@ -196,9 +208,12 @@ struct LocalMachineScreen: View {
                     Text(size.label).tag(size)
                 }
             }
-            Text(regionExplanation)
+            Text(LocalRegionNote.text(region: machine.executableRegion, cpus: machine.cpus))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(
+                    LocalRegionNote.isUsable(region: machine.executableRegion, cpus: machine.cpus)
+                        ? .secondary : .red
+                )
 
             Toggle("Keep running with silent audio", isOn: $preferences.keepAliveWithAudio)
                 .onChange(of: preferences.keepAliveWithAudio) { _, _ in
@@ -231,15 +246,6 @@ struct LocalMachineScreen: View {
             Text("Delete this machine and its disk").frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
-    }
-
-    /// The region size decides how many CPUs the machine needs, which is worth saying where the
-    /// choice is made rather than in a log.
-    private var regionExplanation: String {
-        machine.executableRegion.minimumCPUs > 1
-            ? "A CPU's slice of the region can be at most 128 MB, so \(machine.executableRegion.label) "
-                + "runs the guest on \(machine.executableRegion.minimumCPUs) CPUs at least."
-            : "Applies when the machine starts."
     }
 
     private var statusColor: Color {
@@ -277,6 +283,11 @@ struct LocalSettingsScreen: View {
                     Picker("Memory limit", selection: $preferences.memoryGB) {
                         ForEach(LocalVMOptions.memoryChoicesGB, id: \.self) { gigabytes in
                             Text("\(gigabytes) GB").tag(gigabytes)
+                        }
+                    }
+                    Picker("CPUs", selection: $preferences.cpuCount) {
+                        ForEach(LocalVMOptions.cpuChoices, id: \.self) { cpus in
+                            Text("\(cpus)").tag(cpus)
                         }
                     }
                     Picker("JIT code region", selection: $preferences.executableRegion) {

@@ -1,102 +1,173 @@
-import Darwin
 import Foundation
 import os
 
 /// The executable memory the translator writes its code into and runs it from.
 ///
-/// iOS only lets a debugger-attached process make memory executable, so the app does not enable JIT
-/// itself: it is started by a JIT provider (LiveContainer through StikDebug's `legacy.js`, an
-/// attached debugger, or a sideload tool that signs it with `get-task-allow`). What that gives us is
-/// permission to map memory both writable and executable, and this asks for it once per machine,
-/// before the engine is created: `crate.h` wants the region prepared and handed over, and it wants
-/// it to stay valid for as long as the machine exists.
+/// iOS only lets a debugger-attached process make memory executable, so this app never turns JIT on
+/// itself: it is started by a JIT provider (LiveContainer through StikDebug, or any tool that
+/// attaches a debugger), and the region is then claimed the way those providers expect — mapped
+/// read-execute below the 64 GiB their scripts can address, handed to the debugger to authorize,
+/// and aliased read-write for the translator. Skipping any of those steps does not fail politely:
+/// iOS kills the process with `CODESIGNING / Invalid Page` the moment a page runs.
 ///
-/// When the mapping is refused the process has no JIT, and the machine cannot be created at all:
-/// `ExecutableRegionError.noExecutableMemory` says so and the UI explains what to do. That check is
-/// also the app's JIT detection, since the only reliable test of "may this process run generated
-/// code" is trying it.
+/// `JITRegion.c` holds the C for the parts Swift cannot express: `brk #0x69`, `vm_remap` and the
+/// code-signing flags.
 final class ExecutableRegion {
-    let bytes: UInt64
-    /// Where generated code runs. Also where it is written when the host allows both on one mapping.
-    let executable: UnsafeMutableRawPointer
-    /// The alias the engine may write through. The same address as `executable` here.
-    let writable: UnsafeMutableRawPointer
+    /// What this process can do about JIT, read from the code-signing flags before anything is
+    /// mapped. There is no safe self-test that runs an instruction before a debugger has authorized
+    /// the page: when it is not allowed, the process dies rather than the call failing.
+    nonisolated enum JITState: Equatable, Sendable {
+        /// A debugger is attached and can authorize pages.
+        case ready
+        /// The build may be debugged (`get-task-allow`) but nothing is attached.
+        case noDebugger
+        /// This build can never be debugged, so JIT is impossible: a signed distribution.
+        case notEligible
+        /// iOS 26 and later need the debugger still attached at claim time, and it is gone.
+        case debuggerLeft
+        /// The flags could not be read at all.
+        case unknown
 
-    private var isMapped = false
+        var isReady: Bool { self == .ready }
 
-    /// Claims `bytes` of memory that can be written to and run from.
-    ///
-    /// The engine splits this between the CPUs, which need between 1 MiB and 128 MiB each, so the
-    /// sizes offered in `ExecutableRegionSize` are the ones that leave every CPU a usable slice.
-    init(bytes: UInt64) throws {
-        guard bytes >= LocalEngineLimits.minimumCPURegionBytes else {
-            throw ExecutableRegionError.tooSmall(bytes)
+        /// A sentence for the screen.
+        var explanation: String {
+            switch self {
+            case .ready:
+                "JIT is enabled for this process."
+            case .noDebugger:
+                "No debugger is attached, so the guest's code could not run. Start the app from "
+                    + "LiveContainer with JIT enabled."
+            case .notEligible:
+                "This build cannot be debugged, so it can never run generated code. It needs to be "
+                    + "signed with a development profile (or by LiveContainer)."
+            case .debuggerLeft:
+                "The debugger that was enabling JIT has detatched. Start the app again from "
+                    + "LiveContainer with JIT enabled."
+            case .unknown:
+                "Whether this process may run generated code could not be read."
+            }
         }
-        self.bytes = bytes
+    }
 
-        // One mapping for both jobs. A JIT-enabled process allows this; a plain one is refused with
-        // EPERM here rather than at the first write the engine makes.
-        let flags = MAP_PRIVATE | MAP_ANONYMOUS
-        guard let mapping = mmap(nil, Int(bytes), PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0),
-              mapping != MAP_FAILED
-        else {
-            Logger.local.error("executable memory refused for \(bytes) bytes: errno \(errno)")
-            throw ExecutableRegionError.noExecutableMemory(errno: errno)
+    /// The size the engine was given, which is the size actually mapped: a request that did not fit
+    /// below the debugger's reach is shrunk rather than refused.
+    private(set) var bytes: Int
+    /// Where generated code runs.
+    private(set) var executable: UnsafeMutableRawPointer
+    /// The same pages, writable, where the translator writes.
+    private(set) var writable: UnsafeMutableRawPointer
+
+    private var region: local_region
+    private var isMapped = true
+
+    /// Claims a region of `bytes`, asking the debugger to authorize it when one is ready.
+    init(bytes requested: Int) throws {
+        var mapped = local_region()
+        let minimum = Int(LocalEngineLimits.maximumCPURegionBytes)
+        switch local_region_map(requested, minimum, &mapped) {
+        case LOCAL_REGION_OK:
+            break
+        case LOCAL_REGION_TOO_SMALL:
+            throw ExecutableRegionError.tooSmall(UInt64(requested))
+        default:
+            throw ExecutableRegionError.noRoom(requested)
         }
 
-        executable = mapping
-        writable = mapping
-        isMapped = true
-        Logger.local.info("executable region: \(bytes >> 20) MiB at \(UInt(bitPattern: mapping), privacy: .public)")
+        let state = Self.state()
+        let finished = local_region_finish(&mapped, state.isReady)
+        switch finished {
+        case LOCAL_REGION_OK:
+            break
+        case LOCAL_REGION_REFUSED:
+            throw ExecutableRegionError.notAuthorized
+        case LOCAL_REGION_REMAP_FAILED:
+            throw ExecutableRegionError.couldNotAlias
+        default:
+            throw ExecutableRegionError.couldNotProtect(errno: errno)
+        }
+
+        region = mapped
+        bytes = Int(mapped.size)
+        executable = UnsafeMutableRawPointer(mapped.executable)
+        writable = UnsafeMutableRawPointer(mapped.writable)
+
+        // Only after the debugger authorized the pages: running code from them is what kills a
+        // process that could not be authorized, so this is never a first test.
+        if state.isReady, !local_region_test(&region) {
+            local_region_free(&region)
+            isMapped = false
+            throw ExecutableRegionError.doesNotRun
+        }
+        LocalLog.write("executable region: \(bytes >> 20) MB at \(UInt(bitPattern: executable)), "
+            + "writable at \(UInt(bitPattern: writable))")
     }
 
     deinit {
         guard isMapped else { return }
-        munmap(executable, Int(bytes))
+        local_region_free(&region)
     }
 
-    /// Whether this process may run code it writes.
-    ///
-    /// `nil` means the question could not be answered. There is deliberately no self-test that writes
-    /// an instruction and calls it: when the process is not really JIT-enabled, iOS does not fail the
-    /// call, it kills the process with `CODESIGNING / Invalid Page`, which is exactly what a launch
-    /// crash loop looked like. The code-signing flag is the only safe signal.
-    ///
-    /// A debugger attached to this process (LiveContainer through StikDebug's `legacy.js`, or any
-    /// sideload tool that attaches one) sets `CS_DEBUGGED`, and that is what makes generated pages
-    /// executable. `get-task-allow` in the signature is the same permission, granted from the other
-    /// direction.
-    static func isJITEnabled() -> Bool? {
+    /// What this process can do, from the code-signing flags and whether a debugger is tracing it.
+    nonisolated static func state() -> JITState {
         var flags: UInt32 = 0
-        let read = csops(getpid(), 0 /* CS_OPS_STATUS */, &flags, MemoryLayout<UInt32>.size)
-        guard read == 0 else { return nil }
-        let debugged: UInt32 = 0x0100_0000 // CS_DEBUGGED
-        let getTaskAllow: UInt32 = 0x0000_0002 // CS_GET_TASK_ALLOW
-        return flags & (debugged | getTaskAllow) != 0
+        guard local_jit_cs_flags(&flags) else { return .unknown }
+        let debugged = flags & csDebugged != 0
+        let eligible = flags & csGetTaskAllow != 0
+        let traced = local_jit_traced()
+        LocalLog.write("jit: flags=\(String(flags, radix: 16)) debugged=\(debugged) "
+            + "eligible=\(eligible) traced=\(traced)")
+
+        guard debugged else { return eligible ? .noDebugger : .notEligible }
+        if #available(iOS 26, *) {
+            // From iOS 26 the pages are authorized by the debugger while it is attached, so a
+            // debugger that has gone leaves the region unusable even though the flag is set.
+            return traced ? .ready : .debuggerLeft
+        }
+        return .ready
     }
+
+    /// `CS_DEBUGGED`: set when this process was launched under a debugger.
+    nonisolated private static let csDebugged: UInt32 = 0x1000_0000
+    /// `CS_GET_TASK_ALLOW`: the build may be attached to at all.
+    nonisolated private static let csGetTaskAllow: UInt32 = 0x0000_0004
 }
 
-/// `csops` from libkern, which Swift does not surface: it reports this process's code-signing flags.
-@_silgen_name("csops")
-private func csops(_ pid: Int32, _ operations: UInt32, _ buffer: UnsafeMutableRawPointer?, _ size: Int) -> Int32
-
-nonisolated enum ExecutableRegionError: Error, Equatable, LocalizedError {
-    case tooSmall(UInt64)
-    case noExecutableMemory(errno: Int32)
+/// The process cannot run generated code at all, so there is nothing to try: the state says why.
+nonisolated enum LocalJITError: Error, Equatable, LocalizedError {
+    case notReady(ExecutableRegion.JITState)
 
     var errorDescription: String? {
         switch self {
-        case let .tooSmall(bytes):
-            "An executable region of \(bytes) bytes is too small for a CPU."
-        case let .noExecutableMemory(errno):
-            errno == EPERM
-                ? "This app was started without JIT, so it cannot make memory executable. Start it from LiveContainer with JIT enabled, or from a debugger."
-                : "The app could not reserve its executable memory (errno \(errno))."
+        case let .notReady(state): state.explanation
         }
     }
 }
 
-extension Logger {
-    /// The subsystem the local machine logs under, beside the app's other loggers.
-    static let local = Logger(subsystem: "dev.opencode.mobile.local", category: "machine")
+nonisolated enum ExecutableRegionError: Error, Equatable, LocalizedError {
+    case tooSmall(UInt64)
+    case noRoom(Int)
+    case notAuthorized
+    case couldNotAlias
+    case couldNotProtect(errno: Int32)
+    case doesNotRun
+
+    var errorDescription: String? {
+        switch self {
+        case let .tooSmall(bytes):
+            "An executable region of \(bytes) bytes is too small to be useful."
+        case let .noRoom(bytes):
+            "There was no room for \(bytes >> 20) MB of executable memory below the 64 GB a "
+                + "debugger can authorize. Close other apps and try again."
+        case .notAuthorized:
+            "The debugger would not authorize the executable memory. Enable JIT for this app in "
+                + "LiveContainer, then start it again."
+        case .couldNotAlias:
+            "The executable memory could not be aliased for writing."
+        case let .couldNotProtect(code):
+            "The executable memory could not be made writable (errno \(code))."
+        case .doesNotRun:
+            "The authorized memory did not run a test instruction, so the translator cannot use it."
+        }
+    }
 }

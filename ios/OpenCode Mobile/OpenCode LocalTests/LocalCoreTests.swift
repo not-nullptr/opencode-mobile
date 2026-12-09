@@ -80,17 +80,28 @@ struct LocalVMOptionsTests {
         #expect(LocalVMOptions.memoryBytes(forGB: 2, available: 16 << 30) == 2 << 30)
     }
 
-    @Test("A larger executable region raises the CPU count to give every slice its 128 MB")
-    func regionRaisesCPUs() {
-        #expect(ExecutableRegionSize.mb128.minimumCPUs == 1)
-        #expect(ExecutableRegionSize.mb1024.minimumCPUs == 8)
-        #expect(LocalVMOptions.cpuCount(cores: 6, region: .mb1024) == 8)
+    @Test("A CPU's slice is capped at 128 MB, so a big region on few CPUs leaves bytes unused")
+    func regionWaste() {
+        #expect(ExecutableRegionSize.usableBytes(region: .mb1024, cpus: 2) == 256 << 20)
+        #expect(ExecutableRegionSize.unusedBytes(region: .mb1024, cpus: 2) == 768 << 20)
+        #expect(ExecutableRegionSize.unusedBytes(region: .mb1024, cpus: 8) == 0)
+        #expect(ExecutableRegionSize.unusedBytes(region: .mb256, cpus: 4) == 0)
+        #expect(ExecutableRegionSize.mb1024.cpuCountToUseAll == 8)
     }
 
-    @Test("Without a large region the machine keeps the cores it was given, less one")
+    @Test("A region every CPU can still get a megabyte of is usable, however small it looks")
+    func regionFits() {
+        // 128 MB over 8 CPUs is 16 MB each: small, allowed, and what `split` accepts.
+        #expect(ExecutableRegionSize.fits(region: .mb128, cpus: 8) == true)
+        // What the engine refuses is a slice that rounds away entirely.
+        #expect(ExecutableRegionSize.fits(region: .mb128, cpus: 256) == false)
+    }
+
+    @Test("A new machine takes the device's cores less one, between one and four")
     func defaultCPUs() {
-        #expect(LocalVMOptions.cpuCount(cores: 6, region: .mb128) == 4)
-        #expect(LocalVMOptions.cpuCount(cores: 2, region: .mb128) == 2)
+        #expect(LocalVMOptions.defaultCPUCount(cores: 6) == 4)
+        #expect(LocalVMOptions.defaultCPUCount(cores: 8) == 4)
+        #expect(LocalVMOptions.defaultCPUCount(cores: 1) == 1)
     }
 
     @Test("Disk choices leave room for the image and refuse to offer more than the device has")

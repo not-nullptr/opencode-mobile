@@ -98,7 +98,10 @@ final class LocalMachineHost {
 
     /// Whether this process may run generated code, or `nil` when that cannot be told. The machine
     /// screen warns on `false` before a start that would kill the app.
-    var jitAvailable: Bool? { ExecutableRegion.isJITEnabled() }
+    var jitAvailable: Bool? {
+        let state = ExecutableRegion.state()
+        return state == .unknown ? nil : state.isReady
+    }
 
     /// Installs a distro and keeps the record it produces.
     @discardableResult
@@ -161,7 +164,8 @@ final class LocalMachineHost {
         }
 
         LocalLog.write("starting \(startable.id): \(startable.memoryGB) GB guest RAM, "
-            + "\(startable.executableRegion.label) region, host port \(startable.hostPort)")
+            + "\(startable.executableRegion.label) region, \(startable.cpus) cpus, "
+            + "host port \(startable.hostPort)")
         isBusy = true
         state = .booting
         runningMachineID = startable.id
@@ -179,10 +183,7 @@ final class LocalMachineHost {
             rootDiskPath: files.rootDisk.path,
             seedDiskPath: files.seedDisk.path,
             memoryBytes: LocalDeviceMemory.guestBytes(forGB: startable.memoryGB),
-            cpuCount: LocalVMOptions.cpuCount(
-                cores: ProcessInfo.processInfo.activeProcessorCount,
-                region: record.executableRegion
-            ),
+            cpuCount: startable.cpus,
             executableRegionBytes: startable.executableRegion.bytes,
             hostPort: UInt16(startable.hostPort),
             guestPort: UInt16(startable.guestPort)
@@ -251,6 +252,14 @@ final class LocalMachineHost {
     func setMemoryGB(_ gigabytes: Int, for machineID: String) {
         guard var record = store.record(id: machineID) else { return }
         record.memoryGB = gigabytes
+        store.upsert(record)
+        refreshMachines()
+    }
+
+    /// Writes the guest's CPU count; it applies at the next start.
+    func setCPUCount(_ cpus: Int, for machineID: String) {
+        guard var record = store.record(id: machineID) else { return }
+        record.cpuCount = cpus
         store.upsert(record)
         refreshMachines()
     }
