@@ -115,6 +115,7 @@ final class LocalMachineHost {
     func startLastMachineIfNeeded() {
         guard !hasAttemptedAutoStart else { return }
         hasAttemptedAutoStart = true
+        LocalLog.write("auto-start considered: \(machines.count) machine(s), jit=\(String(describing: jitAvailable))")
         guard state == .stopped, machine == nil, let record = machines.first else { return }
 
         let defaults = UserDefaults.standard
@@ -159,6 +160,8 @@ final class LocalMachineHost {
             refreshMachines()
         }
 
+        LocalLog.write("starting \(startable.id): \(startable.memoryGB) GB guest RAM, "
+            + "\(startable.executableRegion.label) region, host port \(startable.hostPort)")
         isBusy = true
         state = .booting
         runningMachineID = startable.id
@@ -199,7 +202,9 @@ final class LocalMachineHost {
             LocalKeepAlive.shared.machineDidStart(record: started)
             watchForServer(started)
             settleStart()
+            LocalLog.write("machine running call returned; waiting for the guest's console")
         } catch {
+            LocalLog.write("start failed: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
             machine.stop()
             self.machine = nil
             runningMachineID = nil

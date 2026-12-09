@@ -2,65 +2,36 @@ import OpenCodeKit
 import SwiftUI
 import UIKit
 
-/// The app's only screen: the machine, its state, the way a client app pairs with it, and the way
-/// to install one when there is none.
+/// One installed machine: its state, how a client app pairs with it, its console and its settings.
+///
+/// It draws inside `LocalRootView`'s stack, so it has no navigation container of its own.
 struct LocalMachineScreen: View {
+    let machine: LocalMachineRecord
+
     @State private var host = LocalMachineHost.shared
     @State private var preferences = LocalPreferences.shared
-    @State private var installer = DistroInstaller()
     @State private var isShowingSettings = false
     @State private var isShowingConsole = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let machine = host.currentMachine {
-                    machineView(machine)
-                } else {
-                    LocalInstallScreen(installer: installer)
-                }
+        VStack(alignment: .leading, spacing: 20) {
+            header
+            if host.state.isRunning {
+                pairingCard
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("opencode local")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isShowingSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("Settings")
-                }
+            if !host.bootSteps.isEmpty {
+                stepsCard
             }
-            .sheet(isPresented: $isShowingSettings) {
-                LocalSettingsScreen()
-            }
+            consoleCard
+            settingsCard
+            deleteButton
         }
-        .task {
-            host.startLastMachineIfNeeded()
+        .sheet(isPresented: $isShowingSettings) {
+            LocalSettingsScreen()
         }
     }
 
-    private func machineView(_ machine: LocalMachineRecord) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header(machine)
-                if host.state.isRunning {
-                    pairingCard(machine)
-                }
-                if !host.bootSteps.isEmpty {
-                    stepsCard
-                }
-                consoleCard
-                settingsCard(machine)
-                deleteButton(machine)
-            }
-            .padding(20)
-        }
-    }
-
-    private func header(_ machine: LocalMachineRecord) -> some View {
+    private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Circle().fill(statusColor).frame(width: 9, height: 9)
@@ -74,23 +45,30 @@ struct LocalMachineScreen: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 10) {
-                if host.state.isRunning || host.state == .booting {
-                    Button(role: .destructive) {
-                        host.stop()
-                    } label: {
-                        Text("Stop").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button {
-                        host.start(machineID: machine.id)
-                    } label: {
-                        Text("Start").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(host.isBusy)
+            if host.state.isRunning || host.state == .booting {
+                Button(role: .destructive) {
+                    host.stop()
+                } label: {
+                    Text("Stop").frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.bordered)
+            } else {
+                Button {
+                    host.start(machineID: machine.id)
+                } label: {
+                    Text(host.jitAvailable == false ? "Start anyway" : "Start").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(host.isBusy)
+            }
+
+            if host.jitAvailable == false {
+                Text(
+                    "This process has no JIT. Starting the guest would end the app rather than fail, "
+                        + "so start again from LiveContainer with JIT enabled."
+                )
+                .font(.footnote)
+                .foregroundStyle(.orange)
             }
 
             if case let .failed(message) = host.state {
@@ -101,12 +79,12 @@ struct LocalMachineScreen: View {
         }
     }
 
-    private func pairingCard(_ machine: LocalMachineRecord) -> some View {
+    private var pairingCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Pair with opencode mobile").font(.headline)
             Text(
-                "The guest's server is reachable on this device at \(host.baseURL(for: machine)). "
-                    + "Scan this in opencode mobile's pairing scanner, or copy the address and password."
+                "The guest's server is on this device at \(host.baseURL(for: machine)). Scan this in "
+                    + "opencode mobile's pairing scanner, or copy the address and password."
             )
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -135,7 +113,7 @@ struct LocalMachineScreen: View {
             }
         }
         .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var stepsCard: some View {
@@ -149,7 +127,7 @@ struct LocalMachineScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var consoleCard: some View {
@@ -191,10 +169,10 @@ struct LocalMachineScreen: View {
             }
         }
         .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func settingsCard(_ machine: LocalMachineRecord) -> some View {
+    private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Machine").font(.headline)
 
@@ -218,7 +196,7 @@ struct LocalMachineScreen: View {
                     Text(size.label).tag(size)
                 }
             }
-            Text(regionExplanation(machine.executableRegion))
+            Text(regionExplanation)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -243,10 +221,10 @@ struct LocalMachineScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func deleteButton(_ machine: LocalMachineRecord) -> some View {
+    private var deleteButton: some View {
         Button(role: .destructive) {
             host.remove(machineID: machine.id)
         } label: {
@@ -255,12 +233,12 @@ struct LocalMachineScreen: View {
         .buttonStyle(.bordered)
     }
 
-    /// The region size decides how many CPUs the machine needs, and that is worth saying where the
+    /// The region size decides how many CPUs the machine needs, which is worth saying where the
     /// choice is made rather than in a log.
-    private func regionExplanation(_ region: ExecutableRegionSize) -> String {
-        region.minimumCPUs > 1
-            ? "A CPU's slice of the region can be at most 128 MB, so \(region.label) runs the guest on "
-                + "\(region.minimumCPUs) CPUs at least."
+    private var regionExplanation: String {
+        machine.executableRegion.minimumCPUs > 1
+            ? "A CPU's slice of the region can be at most 128 MB, so \(machine.executableRegion.label) "
+                + "runs the guest on \(machine.executableRegion.minimumCPUs) CPUs at least."
             : "Applies when the machine starts."
     }
 
@@ -287,7 +265,7 @@ struct LocalMachineScreen: View {
     }
 }
 
-/// The app's settings: what a new install is built with.
+/// What a new install is built with.
 struct LocalSettingsScreen: View {
     @State private var preferences = LocalPreferences.shared
     @Environment(\.dismiss) private var dismiss
@@ -322,7 +300,7 @@ struct LocalSettingsScreen: View {
                     Text(
                         "This app runs a real arm64 Linux in a virtual machine on this device, entirely "
                             + "on it. It needs JIT, which iOS gives only to a process a debugger has "
-                            + "attached, so start it from LiveContainer with JIT enabled."
+                            + "attached: start it from LiveContainer with JIT enabled."
                     )
                     .font(.footnote)
                 }

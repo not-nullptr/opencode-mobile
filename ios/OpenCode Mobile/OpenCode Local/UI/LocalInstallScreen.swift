@@ -3,7 +3,7 @@ import UIKit
 
 /// Picking a distro and installing it: the first thing the app shows on a device with no machine.
 struct LocalInstallScreen: View {
-    @State private var installer: DistroInstaller
+    @State private var installer = DistroInstaller()
     @State private var preferences = LocalPreferences.shared
     @State private var host = LocalMachineHost.shared
     @State private var images: [DistroImage] = []
@@ -12,10 +12,6 @@ struct LocalInstallScreen: View {
     @State private var installError: String?
     @State private var isLoadingCatalog = false
     @State private var isInstalling = false
-
-    init(installer: DistroInstaller) {
-        _installer = State(initialValue: installer)
-    }
 
     private var selectedImage: DistroImage? {
         images.first { $0.id == selectedID } ?? images.first

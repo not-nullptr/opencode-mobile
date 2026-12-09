@@ -64,6 +64,7 @@ final class DistroInstaller {
     @discardableResult
     func install(_ plan: LocalInstallPlan) async throws -> LocalMachineRecord {
         let id = UUID().uuidString
+        LocalLog.write("install starting: \(plan.image.id) \(plan.image.version), \(plan.diskGB) GB disk")
         let files = LocalMachineFiles(id: id)
         try files.createDirectory()
         stage = .idle
@@ -71,9 +72,11 @@ final class DistroInstaller {
         do {
             let record = try await perform(plan: plan, id: id, files: files)
             stage = .finished
+            LocalLog.write("install finished: \(record.id)")
             return record
         } catch {
             // A failed install must not keep a partial disk: the next attempt starts from nothing.
+            LocalLog.write("install failed: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
             try? files.remove()
             errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             stage = .idle
@@ -135,6 +138,7 @@ final class DistroInstaller {
             try? FileManager.default.removeItem(at: files.partialDownload)
             try Task.checkCancellation()
         }
+        LocalLog.write("unpacked the disk to \(plan.image.disk.size) bytes, checking its hash")
         let unpacked = try await Task.detached(priority: .utility) { try unpacker.finish() }.value
         guard unpacked.bytes == plan.image.disk.size, unpacked.sha256 == plan.image.disk.sha256 else {
             throw InstallError.diskMismatch(expected: plan.image.disk.sha256, found: unpacked.sha256)
