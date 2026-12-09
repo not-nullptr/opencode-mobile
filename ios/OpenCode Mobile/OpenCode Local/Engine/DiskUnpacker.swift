@@ -9,7 +9,11 @@ import Foundation
 /// bytes on the device, which is most of a freshly built ext4 image and the difference between an
 /// install that fits and one that does not. The engine requires a raw image, so unpacking is not
 /// optional.
-final class DiskUnpacker {
+///
+/// It is explicitly not main-actor isolated: unpacking an 8 GB image takes minutes, and the install
+/// screen has to keep drawing (and stay cancellable) while it runs. The installer calls it from a
+/// detached task, one call at a time.
+final class DiskUnpacker: @unchecked Sendable {
     private static let inputChunk = 4 << 20
     private static let outputBlock = 1 << 20
 
@@ -23,10 +27,10 @@ final class DiskUnpacker {
     private let onProgress: @Sendable (Int64) -> Void
 
     /// Bytes unpacked so far, which is the size of the raw image as it stands.
-    var bytesUnpacked: Int64 { offset + Int64(filled) }
+    nonisolated var bytesUnpacked: Int64 { offset + Int64(filled) }
 
     /// Opens `url` for writing, truncating anything already there.
-    init(to url: URL, onProgress: @escaping @Sendable (Int64) -> Void) throws {
+    nonisolated init(to url: URL, onProgress: @escaping @Sendable (Int64) -> Void) throws {
         descriptor = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteUnknown) }
         buffer = .allocate(byteCount: Self.outputBlock, alignment: 16)
@@ -42,7 +46,7 @@ final class DiskUnpacker {
     }
 
     /// Unpacks one compressed file, appending to the image.
-    func unpack(part url: URL) throws {
+    nonisolated func unpack(part url: URL) throws {
         let filter = try streamFilter()
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -52,7 +56,7 @@ final class DiskUnpacker {
     }
 
     /// Ends the stream: how long the image is and what it hashes to, for the catalog's own check.
-    func finish() throws -> (bytes: Int64, sha256: String) {
+    nonisolated func finish() throws -> (bytes: Int64, sha256: String) {
         try filter?.finalize()
         filter = nil
         try flush()
@@ -63,7 +67,7 @@ final class DiskUnpacker {
 
     /// Makes the image `size` bytes long, the added space a hole: the guest's file system grows
     /// into it on its first boot.
-    func extend(to size: Int64) throws {
+    nonisolated func extend(to size: Int64) throws {
         guard ftruncate(descriptor, max(size, offset)) == 0, fsync(descriptor) == 0 else {
             throw CocoaError(.fileWriteOutOfSpace)
         }

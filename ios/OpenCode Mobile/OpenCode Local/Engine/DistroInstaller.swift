@@ -93,34 +93,56 @@ final class DistroInstaller {
     private func perform(plan: LocalInstallPlan, id: String, files: LocalMachineFiles) async throws -> LocalMachineRecord {
         try checkSpace(for: plan)
 
-        try await download(plan.image.kernel, to: files.kernel, label: plan.image.kernel.file)
-        try await download(plan.image.initrd, to: files.initrd, label: plan.image.initrd.file)
+        let totalBytes = Double(max(1, plan.image.downloadBytes))
+        var done = 0.0
+        try await download(
+            plan.image.kernel, to: files.kernel, label: plan.image.kernel.file,
+            base: done, span: Double(plan.image.kernel.size) / totalBytes
+        )
+        done += Double(plan.image.kernel.size) / totalBytes
+        try await download(
+            plan.image.initrd, to: files.initrd, label: plan.image.initrd.file,
+            base: done, span: Double(plan.image.initrd.size) / totalBytes
+        )
+        done += Double(plan.image.initrd.size) / totalBytes
 
         // The disk is unpacked as its parts arrive, so the device only ever holds one part beside
         // the raw image rather than all of them.
         guard plan.image.disk.isCompressed else {
             throw InstallError.unsupportedCompression(plan.image.disk.compression)
         }
+        let gate = PercentGate()
         let unpacker = try DiskUnpacker(to: files.rootDisk) { [weak self] unpacked in
             let fraction = min(1, Double(unpacked) / Double(max(1, plan.image.disk.size)))
+            // One hop per percent, not one per megabyte: eight thousand main-actor updates would
+            // cost more than the unpacking.
+            guard gate.admit(Int(fraction * 100)) else { return }
             Task { @MainActor in self?.stage = .unpacking(fraction: fraction) }
         }
         for (index, part) in plan.image.disk.parts.enumerated() {
             let label = plan.image.disk.parts.count > 1
                 ? "\(part.file) (\(index + 1) of \(plan.image.disk.parts.count))"
                 : part.file
-            try await download(part, to: files.partialDownload, label: label)
+            let span = Double(part.size) / totalBytes
+            try await download(part, to: files.partialDownload, label: label, base: done, span: span)
+            done += span
             stage = .unpacking(fraction: 0)
-            try unpacker.unpack(part: files.partialDownload)
+            let partToUnpack = files.partialDownload
+            // Off the main actor: this is the minutes-long step.
+            try await Task.detached(priority: .utility) {
+                try unpacker.unpack(part: partToUnpack)
+            }.value
             try? FileManager.default.removeItem(at: files.partialDownload)
             try Task.checkCancellation()
         }
-        let unpacked = try unpacker.finish()
+        let unpacked = try await Task.detached(priority: .utility) { try unpacker.finish() }.value
         guard unpacked.bytes == plan.image.disk.size, unpacked.sha256 == plan.image.disk.sha256 else {
             throw InstallError.diskMismatch(expected: plan.image.disk.sha256, found: unpacked.sha256)
         }
         // Grown into a hole: the guest's file system is resized on its first boot.
-        try unpacker.extend(to: Int64(plan.diskGB) << 30)
+        try await Task.detached(priority: .utility) {
+            try unpacker.extend(to: Int64(plan.diskGB) << 30)
+        }.value
 
         stage = .seeding
         let settings = GuestServerSettings(
@@ -162,18 +184,32 @@ final class DistroInstaller {
     /// in. Progress is sampled from the download task's own byte counters: the delegate the async
     /// download API takes never reported `didWriteData` back, which left the label at the figure it
     /// started with while the bytes kept arriving.
-    private func download(_ asset: DistroAsset, to destination: URL, label: String) async throws {
+    private func download(
+        _ asset: DistroAsset,
+        to destination: URL,
+        label: String,
+        base: Double,
+        span: Double
+    ) async throws {
         let temporary = destination.appendingPathExtension("download")
         try? FileManager.default.removeItem(at: temporary)
         guard let url = URL(string: asset.url) else {
             throw InstallError.assetUnreachable(asset.file)
         }
 
-        stage = .downloading(name: label, fraction: 0)
-        let downloaded = try await run(request: URLRequest(url: url), asset: asset, label: label)
+        stage = .downloading(name: label, fraction: base)
+        let downloaded = try await run(
+            request: URLRequest(url: url),
+            asset: asset,
+            label: label,
+            base: base,
+            span: span
+        )
         try FileManager.default.moveItem(at: downloaded, to: temporary)
 
-        let digest = try FileHasher.sha256(of: temporary)
+        let digest = try await Task.detached(priority: .utility) {
+            try FileHasher.sha256(of: temporary)
+        }.value
         guard digest == asset.sha256 else {
             try? FileManager.default.removeItem(at: temporary)
             throw InstallError.assetMismatch(file: asset.file, expected: asset.sha256, found: digest)
@@ -184,7 +220,13 @@ final class DistroInstaller {
 
     /// Runs one download to completion, reporting its bytes while it goes, and returns the file
     /// URLSession wrote. Cancelling `cancel()` takes the task down with it.
-    private func run(request: URLRequest, asset: DistroAsset, label: String) async throws -> URL {
+    private func run(
+        request: URLRequest,
+        asset: DistroAsset,
+        label: String,
+        base: Double,
+        span: Double
+    ) async throws -> URL {
         defer {
             progressTask?.cancel()
             progressTask = nil
@@ -217,10 +259,8 @@ final class DistroInstaller {
                         ? task.countOfBytesExpectedToReceive
                         : asset.size
                     if received > 0, expected > 0 {
-                        self.stage = .downloading(
-                            name: label,
-                            fraction: min(1, Double(received) / Double(expected))
-                        )
+                        let here = min(1, Double(received) / Double(expected))
+                        self.stage = .downloading(name: label, fraction: base + span * here)
                     }
                     if task.state == .completed || task.state == .canceling { return }
                     try? await Task.sleep(for: .milliseconds(400))
@@ -261,6 +301,20 @@ final class DistroInstaller {
             hasResumed = true
             body(continuation)
         }
+    }
+}
+
+/// Lets one integer through per value, so a producer on another thread cannot flood the main actor.
+private final class PercentGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = -1
+
+    func admit(_ value: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard value != last else { return false }
+        last = value
+        return true
     }
 }
 

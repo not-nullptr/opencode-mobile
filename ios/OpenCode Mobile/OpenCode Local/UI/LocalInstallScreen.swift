@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Picking a distro and installing it: the first thing the app shows on a device with no machine.
 struct LocalInstallScreen: View {
@@ -169,8 +170,10 @@ struct LocalInstallScreen: View {
 
     private var progressFraction: Double {
         switch installer.stage {
-        case let .downloading(_, fraction): fraction * 0.8
-        case let .unpacking(fraction): 0.8 + fraction * 0.2
+        // Downloading is two thirds of the wall clock and unpacking one, so the bar reflects that
+        // rather than sitting at 80% through the minutes the unpack takes.
+        case let .downloading(_, fraction): fraction * 0.65
+        case let .unpacking(fraction): 0.65 + fraction * 0.35
         case .seeding: 0.99
         case .finished: 1
         default: 0
@@ -181,8 +184,8 @@ struct LocalInstallScreen: View {
         switch installer.stage {
         case let .downloading(name, fraction):
             "Downloading \(name) — \(Int(fraction * 100))%"
-        case .unpacking:
-            "Unpacking the disk"
+        case let .unpacking(fraction):
+            "Unpacking the disk — \(Int(fraction * 100))%"
         case .seeding:
             "Writing the guest's first-boot seed"
         case .finished:
@@ -223,6 +226,10 @@ struct LocalInstallScreen: View {
         guard let image = selectedImage else { return }
         isInstalling = true
         installError = nil
+        // Minutes of unpacking with the screen on: letting it lock would background the app
+        // mid-install.
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
         let plan = LocalInstallPlan(
             image: image,
             memoryGB: preferences.memoryGB,
