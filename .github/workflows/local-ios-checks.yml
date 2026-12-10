@@ -197,9 +197,9 @@ jobs:
             /usr/local/sbin/systemctl restart opencode-server; echo "shim exit: $?"
             sleep 6
             echo "pid file: $(cat /run/opencode-server.pid 2>/dev/null || echo none)"
-            for d in /proc/[0-9]*; do c=$(tr " " " " < "$d/cmdline" 2>/dev/null); case "$c" in *ocd*) echo "alive ${d#/proc/}: $c";; esac; done
-            curl -s -m 3 -o /dev/null -w "port 4096 answered %{http_code}
-" http://127.0.0.1:4096/ || echo "port 4096 refused"
+            for d in /proc/[0-9]*; do c=$(grep -ao ocd "$d/cmdline" 2>/dev/null | head -1); [ -n "$c" ] && echo "alive ${d#/proc/}"; done
+            curl -s -m 3 -o /dev/null -w "port 4096 answered %{http_code}" http://127.0.0.1:4096/ || echo "port 4096 refused"
+            echo
             echo "server log:"; ls -l /var/log/opencode-server.log; cat /var/log/opencode-server.log
             echo "ocd log:"; tail -20 /root/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /root"
             tail -20 /home/agent/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /home/agent"
@@ -222,10 +222,6 @@ jobs:
             echo "listening sockets:"; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "NR>1 {print \$2}" | sort -u | head -10
             echo "its log:"; head -30 /tmp/hand.log
           ' || true
-          echo "--- the binary and what it says on its own ---"
-          docker exec guest bash -c 'ls -l /usr/local/bin/ocd; /usr/local/bin/ocd --version 2>&1 | head -3' || true
-          docker exec guest bash -c 'set -a; . /etc/opencode-local/server.env 2>/dev/null; set +a; timeout 20 /usr/local/bin/ocd serve --hostname 127.0.0.1 --port 4097 > /tmp/hand.log 2>&1; true' || true
-          docker exec guest bash -c 'echo "hand-run output:"; head -25 /tmp/hand.log 2>/dev/null; echo "processes:"; ps -ef | grep -c ocd' || true
           echo "--- the server's own output ---"
           tail -15 server.log 2>/dev/null || echo "the server never started"
 
