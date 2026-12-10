@@ -212,11 +212,15 @@ nonisolated enum GuestProvisioning {
 
         say() {
             # The serial console is the app's only view into the guest before it connects, so every
-            # step says where it is. Guarded: an image without that console must not fail the run.
+            # step says where it is. Guarded: an image without that console must not fail the run, and
+            # then the line goes to stdout, which cloud-init keeps in its own output log. Plain echo:
+            # no escape sequences here, because this file is a string inside another file.
             if [ -w "$SERIAL_CONSOLE" ]; then
-                printf '%s\n' "$*" > "$SERIAL_CONSOLE" 2>/dev/null || true
+                echo "$*" > "$SERIAL_CONSOLE" 2>/dev/null || true
+            else
+                echo "$*" 2>/dev/null || true
             fi
-            printf '%s\n' "$*" >> "$LOG_FILE" 2>/dev/null || true
+            echo "$*" >> "$LOG_FILE" 2>/dev/null || true
         }
 
         fail() {
@@ -408,6 +412,11 @@ nonisolated enum GuestProvisioning {
             # An unexpected exit says so: `set -e` leaves through the trap, and a silent death was the
             # one failure mode the console could not show.
             trap 'code=$?; if [ "$code" -ne 0 ]; then say "$STEP_MARKER the install script exited with code $code"; fi' EXIT
+
+            # The state directory exists before anything writes to it: the install's result is
+            # recorded right after it finishes, and a redirect into a missing directory fails the
+            # script with "No such file or directory" instead.
+            install -d -m 0700 -o root -g root "$STATE_DIR"
 
             # One run at a time: cloud-init's runcmd and the boot unit can both start on a boot.
             # Guarded, because a missing flock must not end the run without saying why.

@@ -182,7 +182,7 @@ jobs:
           # HOME is empty on purpose: cloud-init gives the script no HOME, and that is what broke the
           # ocd install on the device.
           docker exec guest bash -c '
-            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin               timeout 1500 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
+            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin               timeout 900 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
           ' || true
           docker cp guest:/tmp/console.txt console.txt 2>/dev/null || true
           docker exec guest cat /var/log/opencode-local-bootstrap.log > bootstrap.log 2>/dev/null || true
@@ -197,18 +197,19 @@ jobs:
       - name: Say whether the server actually installed
         run: |
           set -euo pipefail
-          if ! grep -aq 'OPENCODE-LOCAL-STEP' console.txt; then
+          grep -ahE 'OPENCODE-LOCAL-' console.txt bootstrap.log > markers.txt 2>/dev/null || true
+          if ! grep -q 'OPENCODE-LOCAL-STEP' markers.txt; then
             echo "::error::The script never spoke: it did not run at all."
             tail -20 console.txt || true
             exit 1
           fi
-          if grep -aq 'OPENCODE-LOCAL-READY' console.txt; then
+          if grep -q 'OPENCODE-LOCAL-READY' markers.txt; then
             echo "::notice::The script installed a server and started it."
-            grep -a 'OPENCODE-LOCAL-READY' console.txt | tail -1
+            grep 'OPENCODE-LOCAL-READY' markers.txt | tail -1
             exit 0
           fi
           echo "::error::The script ran but never reached READY."
-          grep -a 'OPENCODE-LOCAL-FAILED' console.txt | tail -3 || true
+          tail -20 markers.txt || true
           exit 1
 
       - name: Keep the console and the log
