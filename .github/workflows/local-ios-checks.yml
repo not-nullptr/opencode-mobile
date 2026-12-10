@@ -101,3 +101,89 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -only-testing:"OpenCode LocalTests" \
             CODE_SIGNING_ALLOWED=NO
+
+  # The guest's install script, run where it can be watched: a failure on the phone's serial console
+  # cannot be told apart from a slow download, and this says which marker it reached. Gated on a pull
+  # request label because it downloads the server a guest would, which is minutes of work.
+  guest-bootstrap:
+    if: contains(github.event.pull_request.labels.*.name, 'guest-run')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Emit the script from the app's own source
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cp "ios/OpenCode Mobile/OpenCode Local/Local Core/GuestProvisioning.swift" "$work/"
+          cat > "$work/emit.swift" <<'SWIFT'
+          import Foundation
+
+          let settings = GuestServerSettings(flavour: .ocd, password: "test-password")
+          FileManager.default.createFile(
+              atPath: "bootstrap.sh",
+              contents: Data(GuestProvisioning.bootstrapScript(settings: settings).utf8)
+          )
+          FileManager.default.createFile(
+              atPath: "user-data.yaml",
+              contents: Data(GuestProvisioning.userData(settings: settings).utf8)
+          )
+          print("emitted")
+          SWIFT
+          swiftc -O "$work/GuestProvisioning.swift" "$work/emit.swift" -o "$work/emit"
+          "$work/emit"
+          bash -n bootstrap.sh
+          python3 - <<'PY'
+          import yaml
+          document = yaml.safe_load(open("user-data.yaml"))
+          assert document["ssh"]["emit_keys_to_console"] is False, document.get("ssh")
+          assert any(u.get("name") == "agent" for u in document["users"] if isinstance(u, dict))
+          print("user-data parses; ssh:", document["ssh"])
+          PY
+
+      - name: Run it as the guest does, under systemd
+        run: |
+          set -euo pipefail
+          docker run --privileged --name guest -d             -v /sys/fs/cgroup:/sys/fs/cgroup:rw             -v "$PWD/bootstrap.sh:/usr/local/sbin/opencode-local-bootstrap:ro"             jrei/systemd-debian:12 /sbin/init
+          docker exec guest bash -c 'command -v flock; command -v systemctl; cat /etc/debian_version'
+
+      - name: Run the bootstrap and keep its console
+        run: |
+          set -euo pipefail
+          docker exec guest bash -c '
+            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin               timeout 1800 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
+          ' || true
+          docker cp guest:/tmp/console.txt console.txt 2>/dev/null || true
+          docker exec guest cat /var/log/opencode-local-bootstrap.log > bootstrap.log 2>/dev/null || true
+          echo "--- markers ---"
+          grep -aE 'OPENCODE-LOCAL-' console.txt 2>/dev/null | tail -40 || echo "no markers at all"
+          echo "--- the install log's last lines ---"
+          tail -30 bootstrap.log 2>/dev/null || echo "no log written"
+
+      - name: Say whether the server actually installed
+        run: |
+          set -euo pipefail
+          if grep -aq 'OPENCODE-LOCAL-READY' console.txt; then
+            echo "::notice::The script installed a server and started it."
+            grep -a 'OPENCODE-LOCAL-READY' console.txt | tail -1
+          else
+            echo "::error::No READY marker: the script did not finish installing a server."
+            exit 1
+          fi
+
+      - name: Keep the console and the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bootstrap
+          path: |
+            console.txt
+            bootstrap.log
+            user-data.yaml
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f guest || true
