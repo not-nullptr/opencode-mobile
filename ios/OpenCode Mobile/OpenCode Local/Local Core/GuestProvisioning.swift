@@ -399,6 +399,14 @@ nonisolated enum GuestProvisioning {
         }
 
         main() {
+            # First, before anything can fail: a run that says nothing is indistinguishable from a run
+            # that never happened, and those two need different answers from the app.
+            say "$STEP_MARKER the guest's install script started"
+
+            # An unexpected exit says so: `set -e` leaves through the trap, and a silent death was the
+            # one failure mode the console could not show.
+            trap 'code=$?; if [ "$code" -ne 0 ]; then say "$STEP_MARKER the install script exited with code $code"; fi' EXIT
+
             # One run at a time: cloud-init's runcmd and the boot unit can both start on a boot.
             # Guarded, because a missing flock must not end the run without saying why.
             if command -v flock > /dev/null 2>&1; then
