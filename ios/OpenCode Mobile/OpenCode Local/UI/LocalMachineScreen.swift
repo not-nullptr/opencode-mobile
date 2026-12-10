@@ -472,14 +472,6 @@ struct LocalMachineScreen: View {
 
     private var cpuRange: ClosedRange<Int> { LocalVMOptions.cpuRange() }
 
-    /// Keeps the port a number in range: a rejected keystroke leaves the last good value.
-    private var portBinding: Binding<Int> {
-        Binding(
-            get: { preferences.hostPort },
-            set: { if LocalPortAllocator.isValid(port: $0) { preferences.hostPort = $0 } }
-        )
-    }
-
     private var statusColor: Color {
         switch host.state {
         case .running: .green
@@ -509,6 +501,14 @@ struct LocalSettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     private var cpuRange: ClosedRange<Int> { LocalVMOptions.cpuRange() }
+
+    /// Keeps the port a number in range: a rejected keystroke leaves the last good value.
+    private var portBinding: Binding<Int> {
+        Binding(
+            get: { preferences.hostPort },
+            set: { if LocalPortAllocator.isValid(port: $0) { preferences.hostPort = $0 } }
+        )
+    }
 
     var body: some View {
         NavigationStack {
