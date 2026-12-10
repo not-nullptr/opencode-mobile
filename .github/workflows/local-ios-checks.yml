@@ -191,6 +191,24 @@ jobs:
           grep -aE 'OPENCODE-LOCAL-' console.txt 2>/dev/null | tail -40 || echo "no markers at all"
           echo "--- the install log's last lines ---"
           tail -25 bootstrap.log 2>/dev/null || echo "no log written"
+          echo "--- what the server was given ---"
+          docker exec guest bash -c 'cat /etc/opencode-local/server.env 2>/dev/null; echo "--- unit ---"; cat /etc/systemd/system/opencode-server.service 2>/dev/null' || true
+          echo "--- does it ever listen? ---"
+          docker exec guest bash -c '
+            set -a; . /etc/opencode-local/server.env 2>/dev/null; set +a
+            nohup /usr/local/bin/ocd serve --hostname 127.0.0.1 --port 4097 > /tmp/hand.log 2>&1 &
+            pid=$!
+            bound=no
+            for i in $(seq 1 45); do
+              if curl -s -m 1 -o /dev/null http://127.0.0.1:4097/; then echo "answered after ${i}s"; bound=yes; break; fi
+              if ! kill -0 "$pid" 2>/dev/null; then echo "process exited after ${i}s"; break; fi
+              sleep 1
+            done
+            [ "$bound" = no ] && echo "never answered on 4097"
+            kill "$pid" 2>/dev/null
+            echo "listening sockets:"; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "NR>1 {print \$2}" | sort -u | head -10
+            echo "its log:"; head -30 /tmp/hand.log
+          ' || true
           echo "--- the binary and what it says on its own ---"
           docker exec guest bash -c 'ls -l /usr/local/bin/ocd; /usr/local/bin/ocd --version 2>&1 | head -3' || true
           docker exec guest bash -c 'set -a; . /etc/opencode-local/server.env 2>/dev/null; set +a; timeout 20 /usr/local/bin/ocd serve --hostname 127.0.0.1 --port 4097 > /tmp/hand.log 2>&1; true' || true
