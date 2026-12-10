@@ -156,7 +156,7 @@ jobs:
           docker cp bootstrap.sh guest:/usr/local/sbin/opencode-local-bootstrap
           docker exec guest mkdir -p /usr/local/sbin /run
           docker exec guest chmod 0755 /usr/local/sbin/opencode-local-bootstrap
-          docker exec guest bash -c 'cat > /usr/local/sbin/systemctl' <<'SHIM'
+          docker exec -i guest bash -c 'cat > /usr/local/sbin/systemctl' <<'SHIM'
           #!/bin/bash
           case "$1" in
             daemon-reload|enable|disable) exit 0 ;;
@@ -172,8 +172,9 @@ jobs:
             *) exit 0 ;;
           esac
           SHIM
+          docker exec guest bash -c 'test -s /usr/local/sbin/systemctl || { echo "::error::the systemd stand-in is empty"; exit 1; }'
           docker exec guest chmod 0755 /usr/local/sbin/systemctl
-          docker exec guest bash -c 'cat > /usr/local/sbin/journalctl' <<'SHIM'
+          docker exec -i guest bash -c 'cat > /usr/local/sbin/journalctl' <<'SHIM'
           #!/bin/bash
           cat /var/log/opencode-server.log 2>/dev/null
           SHIM
