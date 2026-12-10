@@ -201,10 +201,9 @@ struct GuestBootstrapTests {
     func heartbeatCarriesTheLogTail() {
         let text = script(.official)
         #expect(text.contains("$(log_tail)"))
-        #expect(text.contains("tail -n 1 \"$LOG_FILE\""))
-        // A backslash here once reached bash as a newline and split the helper in two.
-        #expect(!text.contains("log_tail() {
-    tail -n 1 \"$LOG_FILE\" 2>/dev/null | tr"))
+        // One line, no escape sequences: a backslash in this file reached bash as a newline once and
+        // split the helper in two.
+        #expect(text.contains("| sed 's/[[:cntrl:]]//g' | cut -c1-120"))
     }
 
     @Test("The link and the code carry the same payload")
