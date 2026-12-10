@@ -273,6 +273,26 @@ struct AddressAndConfigTests {
         #expect(text.contains("chmod 0600 \"$CONFIG_FILE\""))
     }
 
+    @Test("The guest echoes its file, so the editor opens on what is really there")
+    func configIsEchoed() {
+        let document = "// theme: dark"
+        let encoded = Data(document.utf8).base64EncodedString()
+        let marker = GuestConsoleDecoder.marker(in: "OPENCODE-LOCAL-CONFIG " + encoded)
+        #expect(marker == .config(document))
+        let text = GuestProvisioning.bootstrapScript(
+            settings: GuestServerSettings(
+                flavour: .ocd,
+                password: "test-password",
+                configFile: document
+            )
+        )
+        #expect(text.contains("readonly CONFIG_MARKER='OPENCODE-LOCAL-CONFIG'"))
+        #expect(text.contains("emit_config || true"))
+        #expect(text.contains("base64 -w0"))
+        // A document the console cannot carry in one line is skipped, not cut in half.
+        #expect(text.contains("-gt 32768"))
+    }
+
     @Test("No document means no file: the image's own config is left alone")
     func noDocumentWritesNothing() {
         let text = GuestProvisioning.bootstrapScript(

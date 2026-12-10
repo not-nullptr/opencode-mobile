@@ -21,6 +21,9 @@ nonisolated enum GuestBootMarker: Equatable, Sendable {
     case loginPrompt
     /// cloud-init finished its final stage, which is the stage `runcmd` runs in.
     case bootFinished
+    /// The guest's copy of `opencode.jsonc`, so the editor reads the file that is actually there
+    /// rather than a blank page. The script echoes it on every boot, cap permitting.
+    case config(String)
 }
 
 /// Parses the guest console into markers, keeping the partial line across reads because the console
@@ -30,6 +33,7 @@ nonisolated final class GuestConsoleDecoder {
     static let readyPrefix = "OPENCODE-LOCAL-READY"
     static let failedPrefix = "OPENCODE-LOCAL-FAILED"
     static let stepPrefix = "OPENCODE-LOCAL-STEP"
+    static let configPrefix = "OPENCODE-LOCAL-CONFIG"
     /// The line the kernel prints once its init is running, on the serial console it was given.
     static let bootedNeedle = "Freeing unused kernel memory"
     /// cloud-init's own line at the end of the stage that runs `runcmd`, before the login prompt.
@@ -38,7 +42,7 @@ nonisolated final class GuestConsoleDecoder {
     private var partial = Data()
     /// A console line longer than this is dropped rather than grown without bound: no marker is
     /// anywhere near it, and a guest that never sends a newline must not cost the app memory.
-    static let maximumLineBytes = 4096
+    static let maximumLineBytes = 64 * 1024
 
     /// Feeds the bytes just read and returns the markers they completed, in order.
     func feed(_ bytes: UnsafeRawBufferPointer) -> [GuestBootMarker] {
@@ -75,6 +79,13 @@ nonisolated final class GuestConsoleDecoder {
         if trimmed.hasSuffix("ttyAMA0") || trimmed.hasSuffix("login:") { return .loginPrompt }
         // The markers may be printed with the login prompt's or a service's own prefix in front of
         // them, so look for them anywhere in the line rather than only at its start.
+        // The config line carries the whole document, so it is checked before the other markers and
+        // decoded here: nothing else in the app should have to know it is base64.
+        if let range = trimmed.range(of: configPrefix) {
+            let encoded = trimmed[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            guard let data = Data(base64Encoded: encoded) else { return nil }
+            return .config(String(decoding: data, as: UTF8.self))
+        }
         if let range = trimmed.range(of: readyPrefix) ?? trimmed.range(of: failedPrefix) ?? trimmed.range(of: stepPrefix) {
             let rest = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
             if trimmed[range].hasPrefix(readyPrefix) {

@@ -135,6 +135,8 @@ nonisolated struct LocalMachineFiles: Sendable {
     var seedDisk: URL { directory.appending(path: "seed.img") }
     /// The app's own copy of the guest's `opencode.jsonc`, written into the seed on every start.
     var configFile: URL { directory.appending(path: "opencode.jsonc") }
+    /// What the guest last reported it has, so the editor opens on the file that is really there.
+    var guestConfigFile: URL { directory.appending(path: "guest-opencode.jsonc") }
     /// Where a download lands before it is verified and put where it belongs.
     var partialDownload: URL { directory.appending(path: "part.download") }
 

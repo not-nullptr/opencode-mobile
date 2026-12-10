@@ -201,6 +201,7 @@ nonisolated enum GuestProvisioning {
         readonly READY_MARKER='\#(readyMarker)'
         readonly STEP_MARKER='\#(stepMarker)'
         readonly FAILED_MARKER='\#(failureMarker)'
+        readonly CONFIG_MARKER='OPENCODE-LOCAL-CONFIG'
         readonly SERIAL_CONSOLE='\#(serialConsolePath)'
         readonly STATE_DIR='/etc/opencode-local'
         readonly STATE_FILE='\#(stateFilePath)'
@@ -267,6 +268,20 @@ nonisolated enum GuestProvisioning {
             decode "$CONFIG_FILE_B64" > "$CONFIG_FILE"
             chown -R "$ACCOUNT:$ACCOUNT" "/home/$ACCOUNT/.config" 2>/dev/null || true
             chmod 0600 "$CONFIG_FILE"
+        }
+
+        # The console is the only way out of the guest, so the file the editor edits is echoed here
+        # on every boot, in one line the app decodes. A document too large for the console is skipped
+        # rather than cut: half a JSONC file would be worse than none.
+        emit_config() {
+            [ -f "$CONFIG_FILE" ] || return 0
+            local size
+            size=$(wc -c < "$CONFIG_FILE" 2>/dev/null || echo 0)
+            if [ "$size" -gt 32768 ]; then
+                say "$STEP_MARKER the opencode config is too large to read back"
+                return 0
+            fi
+            say "$CONFIG_MARKER $(base64 -w0 "$CONFIG_FILE" 2>/dev/null || true)"
         }
 
         wait_for_dns() {
@@ -502,6 +517,7 @@ nonisolated enum GuestProvisioning {
                 say "$STEP_MARKER writing the opencode config"
                 write_config || fail 'config-failed'
             fi
+            emit_config || true
 
             install -d -m 0755 "/home/$ACCOUNT"
             chown "$ACCOUNT:$ACCOUNT" "/home/$ACCOUNT" 2>/dev/null || true

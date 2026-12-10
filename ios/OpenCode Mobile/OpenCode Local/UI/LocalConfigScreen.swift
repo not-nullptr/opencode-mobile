@@ -49,11 +49,10 @@ struct LocalConfigScreen: View {
                         Text(error).font(.footnote).foregroundStyle(.red)
                     } else {
                         Text(
-                            isRunning
-                                ? "Saved into the machine's seed and written into the guest at its "
-                                    + "next start. Emptying the editor leaves the image's own file."
-                                : "Written into the guest at its next start. Emptying the editor "
-                                    + "leaves the image's own file in place."
+                            "This is the file the guest reported at its last start. Saving keeps "
+                                + "your version here and writes it into the guest at its next start"
+                                + (isRunning ? ", because a running server cannot be reached from "
+                                    + "this app." : ".")
                         )
                         .font(.footnote)
                         .foregroundStyle(.secondary)

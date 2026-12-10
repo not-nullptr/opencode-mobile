@@ -324,7 +324,7 @@ final class LocalMachineHost {
             port: record.guestPort,
             password: password,
             username: record.username,
-            configFile: configText(for: record.id)
+            configFile: appConfigText(for: record.id)
         )
         let instanceID = "\(record.id)-\(UUID().uuidString)"
         let metaData = GuestProvisioning.metaData(
@@ -366,12 +366,35 @@ final class LocalMachineHost {
 
     // MARK: - The config editor's file
 
-    /// What the editor shows: the app's copy, or nil when the guest keeps its own config.
+    /// What the editor shows: what the guest reported it has, because that is the file a person
+    /// means to edit, and the app's own copy only when the guest has not said yet.
     func configText(for machineID: String) -> String? {
+        let files = LocalMachineFiles(id: machineID)
+        for url in [files.guestConfigFile, files.configFile] {
+            if let data = try? Data(contentsOf: url) {
+                return String(decoding: data, as: UTF8.self)
+            }
+        }
+        return nil
+    }
+
+    /// The document the seed carries: the app's copy alone, so the guest's echo of an older file
+    /// cannot overwrite what was just saved.
+    private func appConfigText(for machineID: String) -> String? {
         guard let data = try? Data(contentsOf: LocalMachineFiles(id: machineID).configFile) else {
             return nil
         }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Keeps what the guest said it has, for the editor to open on.
+    private func storeGuestConfig(_ text: String, machineID: String) {
+        let url = LocalMachineFiles(id: machineID).guestConfigFile
+        do {
+            try Data(text.utf8).write(to: url, options: .atomic)
+        } catch {
+            LocalLog.write("could not keep the guest's config: \(error.localizedDescription)")
+        }
     }
 
     /// Where the guest file lives, for the editor's subtitle.
@@ -386,8 +409,10 @@ final class LocalMachineHost {
         let files = LocalMachineFiles(id: record.id)
         if text.isEmpty {
             try? FileManager.default.removeItem(at: files.configFile)
+            try? FileManager.default.removeItem(at: files.guestConfigFile)
         } else {
             try Data(text.utf8).write(to: files.configFile, options: .atomic)
+            storeGuestConfig(text, machineID: record.id)
         }
         guard !isBusy, machine == nil else { return }
         try writeSeed(for: record)
@@ -487,6 +512,10 @@ final class LocalMachineHost {
         case .loginPrompt, .bootFinished:
             if bootEndedWithoutStepsAt == nil, guestStepCount == 0 {
                 bootEndedWithoutStepsAt = Date()
+            }
+        case let .config(text):
+            if let machineID = runningMachineID {
+                storeGuestConfig(text, machineID: machineID)
             }
         case let .failed(reason):
             // The guest worked and said why. Leave the engine running and Start does nothing, so the
