@@ -50,6 +50,23 @@ struct GuestConsoleDecoderTests {
         #expect(decoder.feed("OPENCODE-LOCAL-STEP late\n") == [.step("late")])
     }
 
+    @Test("A login banner ends the boot: the guest is waiting for someone, not installing")
+    func loginBanner() {
+        let banner = GuestConsoleDecoder()
+        #expect(banner.feed("Ubuntu 26.04.1 LTS opencode-ubuntu-gnome ttyAMA0\n") == [.loginPrompt])
+        let prompt = GuestConsoleDecoder()
+        #expect(prompt.feed("opencode-ubuntu-gnome login: \n") == [.loginPrompt])
+    }
+
+    @Test("cloud-init's final stage line says its runcmd has finished for this boot")
+    func bootStageFinished() {
+        let decoder = GuestConsoleDecoder()
+        #expect(
+            decoder.feed("[   12.3] Completed socket interaction for boot stage final\n")
+                == [.bootFinished]
+        )
+    }
+
     @Test("Ordinary boot chatter produces nothing")
     func ordinaryOutput() {
         let decoder = GuestConsoleDecoder()

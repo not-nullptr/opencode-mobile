@@ -400,9 +400,12 @@ nonisolated enum GuestProvisioning {
 
         main() {
             # One run at a time: cloud-init's runcmd and the boot unit can both start on a boot.
-            exec 9> /run/opencode-local-bootstrap.lock
-            if ! flock -n 9; then
-                exit 0
+            # Guarded, because a missing flock must not end the run without saying why.
+            if command -v flock > /dev/null 2>&1; then
+                exec 9> /run/opencode-local-bootstrap.lock
+                if ! flock -n 9; then
+                    exit 0
+                fi
             fi
 
             write_bootstrap_unit

@@ -14,6 +14,13 @@ nonisolated enum GuestBootMarker: Equatable, Sendable {
     case serverReady(flavour: String, port: Int)
     /// The first-boot script gave up, with the reason to show.
     case failed(String)
+    /// The guest reached a serial login prompt: its boot work is done and the console is idle.
+    ///
+    /// A machine whose install script never ran looks exactly like this, and nothing in the prompt
+    /// says so — which is why it is a marker of its own.
+    case loginPrompt
+    /// cloud-init finished its final stage, which is the stage `runcmd` runs in.
+    case bootFinished
 }
 
 /// Parses the guest console into markers, keeping the partial line across reads because the console
@@ -25,6 +32,8 @@ nonisolated final class GuestConsoleDecoder {
     static let stepPrefix = "OPENCODE-LOCAL-STEP"
     /// The line the kernel prints once its init is running, on the serial console it was given.
     static let bootedNeedle = "Freeing unused kernel memory"
+    /// cloud-init's own line at the end of the stage that runs `runcmd`, before the login prompt.
+    static let bootFinishedNeedle = "Completed socket interaction for boot stage final"
 
     private var partial = Data()
     /// A console line longer than this is dropped rather than grown without bound: no marker is
@@ -60,6 +69,10 @@ nonisolated final class GuestConsoleDecoder {
     static func marker(in line: String) -> GuestBootMarker? {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.contains(bootedNeedle) { return .booted }
+        if trimmed.contains(bootFinishedNeedle) { return .bootFinished }
+        // The distro banner ends with the console it is on, and the prompt itself is a word no
+        // service prints: either means the getty is up.
+        if trimmed.hasSuffix("ttyAMA0") || trimmed.hasSuffix("login:") { return .loginPrompt }
         // The markers may be printed with the login prompt's or a service's own prefix in front of
         // them, so look for them anywhere in the line rather than only at its start.
         if let range = trimmed.range(of: readyPrefix) ?? trimmed.range(of: failedPrefix) ?? trimmed.range(of: stepPrefix) {

@@ -49,6 +49,11 @@ final class LocalMachineHost {
     /// When the guest last wrote to its console. A long, quiet install is normal; a console that
     /// says nothing at all for half an hour is not.
     private(set) var lastConsoleAt: Date?
+    /// When the guest's boot work finished without the install script having said anything.
+    ///
+    /// cloud-init runs `runcmd` once per instance, so a machine whose script already ran boots to a
+    /// login prompt and installs nothing else, for ever. Waiting an hour for that is not patience.
+    private(set) var bootEndedWithoutStepsAt: Date?
     /// Set while a machine is being started, so the screen can disable its controls.
     private(set) var isBusy = false
     /// The protocol the server inside the guest answered with, once it did.
@@ -81,6 +86,10 @@ final class LocalMachineHost {
     /// that the original ceiling allowed — that ended in a "never answered" failure while the guest
     /// was still working, which is a dead end the person cannot get out of.
     private static let probeAttempts = 900
+
+    /// How long after the guest's boot work is over to wait for the install to say something before
+    /// concluding that it will never run.
+    private static let installNeverStartedSeconds: TimeInterval = 60
 
     /// How long a guest may go without printing anything before it is treated as stuck. Installing
     /// keeps saying where it is, so silence this long is not a slow install.
@@ -218,6 +227,7 @@ final class LocalMachineHost {
         consoleLines = []
         bootSteps = []
         lastConsoleAt = nil
+        bootEndedWithoutStepsAt = nil
         detectedProtocol = nil
 
         let configuration = CrateMachineConfiguration(
@@ -402,6 +412,10 @@ final class LocalMachineHost {
             }
         case let .serverReady(flavour, port):
             bootSteps.append("\(flavour) server listening on guest port \(port)")
+        case .loginPrompt, .bootFinished:
+            if bootEndedWithoutStepsAt == nil, bootSteps.isEmpty {
+                bootEndedWithoutStepsAt = Date()
+            }
         case let .failed(reason):
             // The guest worked and said why. Leave the engine running and Start does nothing, so the
             // machine is stopped here and the reason kept for the screen.
@@ -438,6 +452,18 @@ final class LocalMachineHost {
                 // only when the guest itself has stopped talking.
                 if self.bootSteps.last?.hasPrefix("waiting for the server") != true {
                     self.bootSteps.append("waiting for the server on port \(record.hostPort)")
+                }
+                if let ended = self.bootEndedWithoutStepsAt,
+                   self.bootSteps.isEmpty,
+                   Date().timeIntervalSince(ended) > Self.installNeverStartedSeconds {
+                    self.stop()
+                    self.state = .failed(
+                        "The guest booted to a login prompt and never ran its install script: "
+                            + "cloud-init runs that once per instance, and this machine's has "
+                            + "already run. Retry the server install to give it another first boot, "
+                            + "or install a fresh machine."
+                    )
+                    return
                 }
                 if let last = self.lastConsoleAt,
                    Date().timeIntervalSince(last) > Self.silentGuestSeconds {
