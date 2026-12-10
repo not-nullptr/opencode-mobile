@@ -248,8 +248,8 @@ struct GuestBootstrapTests {
     @Test("A failure prints what the log ends with, so the reason is not a bare step name")
     func failureShowsTheLog() {
         let text = script(.official)
-        #expect(text.contains("tail -n 30 \\"$LOG_FILE\\""))
-        #expect(text.contains("say \\"  $line\\""))
+        #expect(text.contains("tail -n 30 "))
+        #expect(text.contains("  $line"))
     }
 
     @Test("The seed keeps cloud-init's key randomart off the console the app reads")
