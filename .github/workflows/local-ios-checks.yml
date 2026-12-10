@@ -155,6 +155,7 @@ jobs:
           docker run --name guest -d debian:12 sleep infinity
           docker cp bootstrap.sh guest:/usr/local/sbin/opencode-local-bootstrap
           docker exec guest mkdir -p /usr/local/sbin /run
+          docker exec guest chmod 0755 /usr/local/sbin/opencode-local-bootstrap
           docker exec guest bash -c 'cat > /usr/local/sbin/systemctl' <<'SHIM'
           #!/bin/bash
           case "$1" in
@@ -192,6 +193,23 @@ jobs:
           tail -25 bootstrap.log 2>/dev/null || echo "no log written"
           echo "--- the server's own output ---"
           tail -15 server.log 2>/dev/null || echo "the server never started"
+
+      - name: Say whether the server actually installed
+        run: |
+          set -euo pipefail
+          if ! grep -aq 'OPENCODE-LOCAL-STEP' console.txt; then
+            echo "::error::The script never spoke: it did not run at all."
+            tail -20 console.txt || true
+            exit 1
+          fi
+          if grep -aq 'OPENCODE-LOCAL-READY' console.txt; then
+            echo "::notice::The script installed a server and started it."
+            grep -a 'OPENCODE-LOCAL-READY' console.txt | tail -1
+            exit 0
+          fi
+          echo "::error::The script ran but never reached READY."
+          grep -a 'OPENCODE-LOCAL-FAILED' console.txt | tail -3 || true
+          exit 1
 
       - name: Keep the console and the log
         if: always()
