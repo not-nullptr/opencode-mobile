@@ -1,0 +1,121 @@
+name: Guest Bootstrap
+
+# Runs the guest's own install script in a Debian container with systemd, so a failure in the
+# bootstrap can be read here instead of on a phone's serial console. Manual only: it downloads the
+# server the guest would download, which is minutes of work.
+on:
+  workflow_dispatch:
+    inputs:
+      flavour:
+        description: Which server to install in the container
+        type: choice
+        options: [ocd, official]
+        default: ocd
+
+concurrency:
+  group: guest-bootstrap-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bootstrap:
+    name: Run the guest script on Debian
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Emit the script from the app's own source
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cp "ios/OpenCode Mobile/OpenCode Local/Local Core/GuestProvisioning.swift" "$work/"
+          cat > "$work/emit.swift" <<'SWIFT'
+          import Foundation
+
+          let settings = GuestServerSettings(
+              flavour: ProcessInfo.processInfo.environment["FLAVOUR"] == "official" ? .official : .ocd,
+              password: "test-password"
+          )
+          FileManager.default.createFile(
+              atPath: "bootstrap.sh",
+              contents: Data(GuestProvisioning.bootstrapScript(settings: settings).utf8)
+          )
+          FileManager.default.createFile(
+              atPath: "user-data.yaml",
+              contents: Data(GuestProvisioning.userData(settings: settings).utf8)
+          )
+          print("emitted")
+          SWIFT
+          swiftc -O "$work/GuestProvisioning.swift" "$work/emit.swift" -o "$work/emit"
+          FLAVOUR="${{ inputs.flavour }}" "$work/emit"
+          # The script the guest would run, minus the seed: this is the file cloud-init writes.
+          ls -l bootstrap.sh user-data.yaml
+
+      - name: Check it parses, and that the seed is YAML cloud-init can read
+        run: |
+          set -euo pipefail
+          bash -n bootstrap.sh
+          python3 - <<'PY'
+          import yaml
+          document = yaml.safe_load(open("user-data.yaml"))
+          assert document["ssh"]["emit_keys_to_console"] is False, document.get("ssh")
+          assert any(u.get("name") == "agent" for u in document["users"] if isinstance(u, dict))
+          print("user-data parses; ssh block:", document["ssh"])
+          PY
+
+      - name: Run it as the guest does, under systemd
+        run: |
+          set -euo pipefail
+          # A privileged container is the only way to have a real systemd inside CI, and this script
+          # is exactly the one the guest runs as root.
+          docker run --privileged --name guest -d \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$PWD/bootstrap.sh:/usr/local/sbin/opencode-local-bootstrap:ro" \
+            jrei/systemd-debian:12 /sbin/init
+          docker exec guest bash -c 'command -v flock && command -v systemctl && cat /etc/debian_version'
+
+      - name: Run the bootstrap and keep its console
+        id: run
+        run: |
+          set -euo pipefail
+          docker exec guest bash -c '
+            set -o pipefail
+            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+              timeout 1800 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
+          ' || true
+          docker exec guest cat /var/log/opencode-local-bootstrap.log > bootstrap.log 2>/dev/null || true
+          docker cp guest:/tmp/console.txt console.txt 2>/dev/null || true
+          echo "--- console (markers) ---"
+          grep -aE 'OPENCODE-LOCAL-' console.txt bootstrap.log 2>/dev/null | tail -40 || echo "no markers at all"
+          echo "--- the install log's last lines ---"
+          tail -30 bootstrap.log 2>/dev/null || echo "no log written"
+
+      - name: Say whether the server actually installed
+        run: |
+          set -euo pipefail
+          if grep -aq 'OPENCODE-LOCAL-READY' console.txt bootstrap.log 2>/dev/null; then
+            echo "::notice::The script installed a server and started it."
+            grep -a 'OPENCODE-LOCAL-READY' console.txt bootstrap.log | tail -1
+          elif grep -aq 'OPENCODE-LOCAL-FAILED' console.txt bootstrap.log 2>/dev/null; then
+            echo "::error::The script gave up."
+            grep -a 'OPENCODE-LOCAL-FAILED' console.txt bootstrap.log | tail -1
+            exit 1
+          else
+            echo "::error::The script neither finished nor failed: it stopped saying anything."
+            exit 1
+          fi
+
+      - name: Keep the console and the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bootstrap-${{ inputs.flavour }}
+          path: |
+            console.txt
+            bootstrap.log
+            user-data.yaml
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f guest || true
