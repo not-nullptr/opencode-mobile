@@ -283,6 +283,37 @@ final class LocalMachineHost {
         state = .stopped
     }
 
+    /// Rewrites a machine's seed with a new instance id, so the guest runs its first-boot script
+    /// again on the next start — no reinstall, no disk lost.
+    ///
+    /// cloud-init's `runcmd` is per instance: a first boot whose server install failed would never
+    /// be retried, and the machine would sit there for ever. A new instance id is cloud-init's own
+    /// way of being told this is a new instance, and the kernel, the disk and the server password
+    /// are untouched by it.
+    func reprovision(machineID: String) throws {
+        guard let record = store.record(id: machineID) else { throw LocalRepairError.notInstalled }
+        guard !isBusy, machine == nil else { throw LocalRepairError.running }
+        guard let password = LocalMachineSecret.password(id: record.id) else {
+            throw LocalRepairError.noPassword
+        }
+        let settings = GuestServerSettings(
+            flavour: record.flavour,
+            port: record.guestPort,
+            password: password,
+            username: record.username
+        )
+        let seed = try CloudInitSeed.image(
+            userData: GuestProvisioning.userData(settings: settings),
+            metaData: GuestProvisioning.metaData(
+                instanceID: "\(record.id)-\(UUID().uuidString)",
+                hostname: DistroImage.hostname(for: record.imageID)
+            )
+        )
+        try seed.write(to: LocalMachineFiles(id: record.id).seedDisk, options: .atomic)
+        state = .stopped
+        LocalLog.write("rewrote the seed for \(record.id); the next start installs again")
+    }
+
     /// Deletes a machine's files, its record and its secret.
     func remove(machineID: String) {
         if runningMachineID == machineID { stop() }
@@ -372,8 +403,10 @@ final class LocalMachineHost {
         case let .serverReady(flavour, port):
             bootSteps.append("\(flavour) server listening on guest port \(port)")
         case let .failed(reason):
+            // The guest worked and said why. Leave the engine running and Start does nothing, so the
+            // machine is stopped here and the reason kept for the screen.
+            stop()
             state = .failed(reason)
-            isBusy = false
         }
     }
 
@@ -408,21 +441,22 @@ final class LocalMachineHost {
                 }
                 if let last = self.lastConsoleAt,
                    Date().timeIntervalSince(last) > Self.silentGuestSeconds {
+                    self.stop()
                     self.state = .failed(
                         "The guest has printed nothing for \(Int(Self.silentGuestSeconds / 60)) "
                             + "minutes and its server has not answered on port \(record.hostPort). "
-                            + "The console below says where it stopped."
+                            + "The console below says where it stopped. Retry the server install to "
+                            + "run the guest's first-boot script again."
                     )
-                    self.isBusy = false
                     return
                 }
             }
             guard let self, self.runningMachineID == record.id else { return }
+            self.stop()
             self.state = .failed(
                 "The guest booted but its server did not answer on port \(record.hostPort) within "
                     + "an hour. The console below says how far it got."
             )
-            self.isBusy = false
         }
     }
 
@@ -439,5 +473,24 @@ final class LocalMachineHost {
               )
         else { return nil }
         return try? await ConnectionProbeService().probe(connection: connection)
+    }
+}
+
+/// Why a machine's seed could not be rewritten: each one is something the screen can say.
+nonisolated enum LocalRepairError: Error, Equatable, LocalizedError {
+    case notInstalled
+    case running
+    case noPassword
+
+    var errorDescription: String? {
+        switch self {
+        case .notInstalled:
+            "That machine is not installed any more."
+        case .running:
+            "Stop the machine first: its seed is read while it boots."
+        case .noPassword:
+            "The machine's server password is missing from the keychain, so a new seed would have "
+                + "nothing to give it."
+        }
     }
 }

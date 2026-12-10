@@ -197,6 +197,9 @@ nonisolated enum GuestProvisioning {
         readonly UNIT_NAME='\#(unitName)'
         readonly UNIT_PATH='/etc/systemd/system/opencode-server.service'
         readonly LOG_FILE='/var/log/opencode-local-bootstrap.log'
+        readonly BOOTSTRAP_PATH='/usr/local/sbin/opencode-local-bootstrap'
+        readonly BOOTSTRAP_UNIT_NAME='opencode-local-bootstrap.service'
+        readonly BOOTSTRAP_UNIT_PATH='/etc/systemd/system/opencode-local-bootstrap.service'
         readonly PORT='\#(port)'
 
         # The environment file travels as base64 so a password holding a space, a quote, a hash, a
@@ -293,6 +296,35 @@ nonisolated enum GuestProvisioning {
             return "$status"
         }
 
+        # cloud-init's runcmd runs once per boot instance: a first boot whose install failed would
+        # never be retried, and the machine would sit there for ever with nothing to start the
+        # server. This installs the same script as a boot-time unit that only runs while the install
+        # is unfinished — the state file appears when the server is in place — so every boot gets
+        # another attempt at it.
+        write_bootstrap_unit() {
+            if [ ! -f "$BOOTSTRAP_UNIT_PATH" ]; then
+                {
+                    printf '%s\\n' \\
+                        '[Unit]' \\
+                        'Description=OpenCode Local guest bootstrap, retried until the server is installed' \\
+                        'Wants=network-online.target' \\
+                        'After=network-online.target cloud-final.service' \\
+                        "ConditionPathExists=!$STATE_DIR/state" \\
+                        '' \\
+                        '[Service]' \\
+                        'Type=oneshot' \\
+                        "ExecStart=$BOOTSTRAP_PATH" \\
+                        'RemainAfterExit=yes' \\
+                        '' \\
+                        '[Install]' \\
+                        'WantedBy=multi-user.target'
+                } > "$BOOTSTRAP_UNIT_PATH"
+                chmod 0644 "$BOOTSTRAP_UNIT_PATH"
+                systemctl daemon-reload >> "$LOG_FILE" 2>&1 || true
+            fi
+            systemctl enable "$BOOTSTRAP_UNIT_NAME" >> "$LOG_FILE" 2>&1 || true
+        }
+
         install_base_packages() {
             if command -v apt-get > /dev/null 2>&1; then
                 export DEBIAN_FRONTEND=noninteractive
@@ -356,7 +388,7 @@ nonisolated enum GuestProvisioning {
 
         wait_for_server() {
             local attempt
-            for attempt in {1..60}; do
+            for attempt in {1..150}; do
                 if systemctl is-active --quiet "$UNIT_NAME" \
                     && curl -sS -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/"; then
                     return 0
@@ -367,6 +399,13 @@ nonisolated enum GuestProvisioning {
         }
 
         main() {
+            # One run at a time: cloud-init's runcmd and the boot unit can both start on a boot.
+            exec 9> /run/opencode-local-bootstrap.lock
+            if ! flock -n 9; then
+                exit 0
+            fi
+
+            write_bootstrap_unit
             say "$STEP_MARKER starting the server install"
 
             local probe

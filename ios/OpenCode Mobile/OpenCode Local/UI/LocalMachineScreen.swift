@@ -15,6 +15,8 @@ struct LocalMachineScreen: View {
     @State private var isShowingConsole = false
     @State private var isConfirmingDelete = false
     @State private var didCopyAddress = false
+    @State private var repairError: String?
+    @State private var didRewriteSeed = false
 
     private var isRunning: Bool { host.state.isRunning || host.state == .booting }
 
@@ -30,6 +32,7 @@ struct LocalMachineScreen: View {
             specificationSection
             settingsSection
             consoleSection
+            repairSection
             deleteSection
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
@@ -262,6 +265,39 @@ struct LocalMachineScreen: View {
                 guard count > 0 else { return }
                 proxy.scrollTo(count - 1, anchor: .bottom)
             }
+        }
+    }
+
+    /// The way back from a first boot that failed: another go at the guest's own script.
+    private var repairSection: some View {
+        Section {
+            Button {
+                do {
+                    try host.reprovision(machineID: machine.id)
+                    repairError = nil
+                    didRewriteSeed = true
+                } catch {
+                    didRewriteSeed = false
+                    repairError = (error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription
+                }
+            } label: {
+                Label("Retry the server install", systemImage: "arrow.clockwise")
+            }
+            .disabled(isRunning || host.isBusy)
+
+            if let repairError {
+                Text(repairError).font(.footnote).foregroundStyle(.red)
+            }
+        } footer: {
+            Text(
+                didRewriteSeed
+                    ? "The seed is rewritten. Start the machine: the guest runs its install script again, "
+                        + "using the same disk and the same password."
+                    : "Rewrites the seed the guest boots from, so cloud-init runs the install script "
+                        + "again instead of skipping it. The disk, the kernel and the server password "
+                        + "are kept."
+            )
         }
     }
 
