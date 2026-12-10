@@ -299,7 +299,8 @@ struct AddressAndConfigTests {
             settings: GuestServerSettings(flavour: .ocd, password: "test-password")
         )
         #expect(text.contains("readonly CONFIG_FILE_B64=''"))
-        #expect(!text.contains("writing the opencode config"))
+        // The script always has the step; what gates it is the empty document.
+        #expect(text.contains('if [ -n "$CONFIG_FILE_B64" ]; then'))
     }
 }
 

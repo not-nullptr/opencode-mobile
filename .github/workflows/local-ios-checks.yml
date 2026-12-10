@@ -212,16 +212,11 @@ jobs:
           echo "--- what the guest read back ---"
           python3 -c "import base64,re,sys; t=open('console.txt',errors='replace').read(); m=re.search(r'OPENCODE-LOCAL-CONFIG\s+([A-Za-z0-9+/=]+)',t); sys.exit('the guest never echoed its opencode.jsonc') if m is None else None; d=base64.b64decode(m.group(1)).decode(); sys.exit('the echo is not the app document') if 'written by the harness' not in d else None; print('read back the guest opencode.jsonc:', len(d), 'bytes')"
           echo "--- the config editor's file ---"
-          docker exec guest bash -c '
-            test -f /home/agent/.config/opencode/opencode.jsonc || {
-              echo "::error::the guest has no opencode.jsonc"; exit 1;
-            }
-            grep -q "written by the harness" /home/agent/.config/opencode/opencode.jsonc || {
-              echo "::error::the guest's opencode.jsonc is not the app's document"; exit 1;
-            }
-            ls -l /home/agent/.config/opencode/opencode.jsonc
-            cat /home/agent/.config/opencode/opencode.jsonc
-          '
+          docker exec guest test -f /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest test -s /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest grep -q "written by the harness" /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest ls -l /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest cat /home/agent/.config/opencode/opencode.jsonc
           echo "--- what the server was given ---"
           docker exec guest bash -c 'cat /etc/opencode-local/server.env 2>/dev/null; echo "--- unit ---"; cat /etc/systemd/system/opencode-server.service 2>/dev/null' || true
           echo "--- does it ever listen? ---"
