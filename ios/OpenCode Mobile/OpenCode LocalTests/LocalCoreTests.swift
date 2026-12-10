@@ -259,6 +259,14 @@ struct GuestBootstrapTests {
         #expect(text.contains("run_long 'the ocd install'"))
     }
 
+    @Test("The retry unit is written with a heredoc, which has no shell escapes to get wrong")
+    func retryUnitIsAHeredoc() {
+        let text = script(.official)
+        #expect(text.contains("cat > \"$BOOTSTRAP_UNIT_PATH\" <<'UNIT'"))
+        #expect(text.contains("ConditionPathExists=!/etc/opencode-local/state"))
+        #expect(text.contains("ExecStart=/usr/local/sbin/opencode-local-bootstrap"))
+    }
+
     @Test("A failure prints what the log ends with, so the reason is not a bare step name")
     func failureShowsTheLog() {
         let text = script(.official)

@@ -301,24 +301,26 @@ nonisolated enum GuestProvisioning {
         # server. This installs the same script as a boot-time unit that only runs while the install
         # is unfinished — the state file appears when the server is in place — so every boot gets
         # another attempt at it.
+        #
+        # The unit is written with a heredoc, not printf: a backslash at the end of a line in this
+        # file continues it for the shell, and one too many turned the whole unit into commands.
         write_bootstrap_unit() {
             if [ ! -f "$BOOTSTRAP_UNIT_PATH" ]; then
-                {
-                    printf '%s\\n' \\
-                        '[Unit]' \\
-                        'Description=OpenCode Local guest bootstrap, retried until the server is installed' \\
-                        'Wants=network-online.target' \\
-                        'After=network-online.target cloud-final.service' \\
-                        "ConditionPathExists=!$STATE_DIR/state" \\
-                        '' \\
-                        '[Service]' \\
-                        'Type=oneshot' \\
-                        "ExecStart=$BOOTSTRAP_PATH" \\
-                        'RemainAfterExit=yes' \\
-                        '' \\
-                        '[Install]' \\
-                        'WantedBy=multi-user.target'
-                } > "$BOOTSTRAP_UNIT_PATH"
+                cat > "$BOOTSTRAP_UNIT_PATH" <<'UNIT'
+        [Unit]
+        Description=OpenCode Local guest bootstrap, retried until the server is installed
+        Wants=network-online.target
+        After=network-online.target cloud-final.service
+        ConditionPathExists=!/etc/opencode-local/state
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/opencode-local-bootstrap
+        RemainAfterExit=yes
+
+        [Install]
+        WantedBy=multi-user.target
+        UNIT
                 chmod 0644 "$BOOTSTRAP_UNIT_PATH"
                 systemctl daemon-reload >> "$LOG_FILE" 2>&1 || true
             fi
