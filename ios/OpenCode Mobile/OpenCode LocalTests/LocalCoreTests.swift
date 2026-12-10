@@ -236,6 +236,31 @@ struct GuestBootstrapTests {
         #expect(script(.ocd, source: "cargo build --release").contains("run_long 'the ocd build'"))
     }
 
+    @Test("The bootstrap sets the environment cloud-init does not, which ocd's installer needs")
+    func bootstrapSetsEnvironment() {
+        let text = script(.ocd)
+        #expect(text.contains("export HOME=/root"))
+        #expect(text.contains("export PATH=/usr/local/sbin:/usr/local/bin:"))
+        // ocd's installer dies on a missing HOME before downloading anything.
+        #expect(text.contains("run_long 'the ocd install'"))
+    }
+
+    @Test("A failure prints what the log ends with, so the reason is not a bare step name")
+    func failureShowsTheLog() {
+        let text = script(.official)
+        #expect(text.contains("tail -n 30 \\"$LOG_FILE\\""))
+        #expect(text.contains("say \\"  $line\\""))
+    }
+
+    @Test("The seed keeps cloud-init's key randomart off the console the app reads")
+    func keyArtStaysOffTheConsole() {
+        let document = GuestProvisioning.userData(
+            settings: GuestServerSettings(flavour: .official, password: "test-password")
+        )
+        #expect(document.contains("ssh_quiet_keygen: true"))
+        #expect(document.contains("emit_keys_to_console: false"))
+    }
+
     @Test("A failed install returns its status instead of reporting success")
     func failuresPropagate() {
         let text = script(.official)

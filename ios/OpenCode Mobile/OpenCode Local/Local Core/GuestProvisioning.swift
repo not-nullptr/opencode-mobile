@@ -127,6 +127,11 @@ nonisolated enum GuestProvisioning {
             "",
             "# The app reaches the server over its forwarded port, so the guest takes no SSH logins.",
             "ssh_pwauth: false",
+            "# Its host keys are made silently: the randomart cloud-init prints would otherwise be the",
+            "# last thing on the serial console the app shows, in place of what the install is doing.",
+            "ssh_quiet_keygen: true",
+            "ssh:",
+            "  emit_keys_to_console: false",
             "",
             "users:",
             "  # The distro's own user stays as the image made it; ours is added alongside.",
@@ -175,6 +180,12 @@ nonisolated enum GuestProvisioning {
         # version already matches the record, and rewrites the secrets file and the unit in place.
         set -euo pipefail
 
+        # cloud-init's runcmd runs with almost no environment: no HOME, a minimal PATH. The server
+        # installers expect both — ocd's exits on a missing HOME before it downloads anything, which
+        # surfaced as a bare "server-install-failed" and nothing else.
+        export HOME=/root
+        export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
         readonly ACCOUNT='\#(accountName)'
         readonly READY_MARKER='\#(readyMarker)'
         readonly STEP_MARKER='\#(stepMarker)'
@@ -207,6 +218,11 @@ nonisolated enum GuestProvisioning {
 
         fail() {
             say "$FAILED_MARKER reason=$1"
+            # The reason alone is not something a person can act on, and the console is the only
+            # view into the guest the app has: print what the log ends with, then the unit's journal.
+            tail -n 30 "$LOG_FILE" 2>/dev/null | while IFS= read -r line; do
+                say "  $line"
+            done
             journalctl -u "$UNIT_NAME" --no-pager -n 40 >> "$LOG_FILE" 2>/dev/null || true
             exit 1
         }
