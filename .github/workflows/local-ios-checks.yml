@@ -121,7 +121,7 @@ jobs:
           set -euo pipefail
           work=$(mktemp -d)
           cp "ios/OpenCode Mobile/OpenCode Local/Local Core/GuestProvisioning.swift" "$work/"
-          cat > "$work/emit.swift" <<'SWIFT'
+          cat > "$work/main.swift" <<'SWIFT'
           import Foundation
 
           let settings = GuestServerSettings(flavour: .ocd, password: "test-password")
@@ -135,7 +135,7 @@ jobs:
           )
           print("emitted")
           SWIFT
-          swiftc -O "$work/GuestProvisioning.swift" "$work/emit.swift" -o "$work/emit"
+          swiftc -O "$work/GuestProvisioning.swift" "$work/main.swift" -o "$work/emit"
           "$work/emit"
           bash -n bootstrap.sh
           python3 - <<'PY'
