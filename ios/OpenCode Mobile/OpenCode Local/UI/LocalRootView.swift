@@ -40,10 +40,10 @@ struct LocalRootView: View {
             LocalLog.write("root view appeared; \(host.machines.count) machine(s) installed")
         }
         .task {
-            // Once per launch: the auto-start refuses when this process has no JIT, or when the last
-            // start ended the app.
+            // Once per launch, and only to say what happened last time. A machine starts when its
+            // Start button is tapped, never behind the person's back.
             host.refreshJIT()
-            host.startLastMachineIfNeeded()
+            host.reportLastStartIfItCrashed()
         }
         .onChange(of: scenePhase) { _, phase in
             // A JIT provider attaches when the app is brought forward, so this is when the answer

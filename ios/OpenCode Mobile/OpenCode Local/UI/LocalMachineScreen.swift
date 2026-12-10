@@ -290,14 +290,25 @@ struct LocalMachineScreen: View {
                 Text(repairError).font(.footnote).foregroundStyle(.red)
             }
         } footer: {
-            Text(
-                didRewriteSeed
-                    ? "The seed is rewritten. Start the machine: the guest runs its install script again, "
-                        + "using the same disk and the same password."
-                    : "Rewrites the seed the guest boots from, so cloud-init runs the install script "
-                        + "again instead of skipping it. The disk, the kernel and the server password "
-                        + "are kept."
-            )
+            VStack(alignment: .leading, spacing: 4) {
+                Text(
+                    didRewriteSeed
+                        ? "The seed is rewritten. Start the machine: cloud-init should run the install "
+                            + "script again, with the same disk and the same password."
+                        : "Rewrites the seed the guest boots from, so cloud-init runs the install script "
+                            + "again instead of skipping it. The disk, the kernel and the server "
+                            + "password are kept."
+                )
+                if didRewriteSeed,
+                   let instance = host.lastSeedInstanceID,
+                   instance.hasPrefix(machine.id) {
+                    // The instance id is what cloud-init keys on, so it is the one fact worth
+                    // showing: if the guest boots and ignores this, the seed never reached it.
+                    Text("Written as instance \(instance)")
+                        .font(.caption2)
+                        .monospaced()
+                }
+            }
         }
     }
 

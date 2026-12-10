@@ -54,6 +54,8 @@ final class LocalMachineHost {
     /// cloud-init runs `runcmd` once per instance, so a machine whose script already ran boots to a
     /// login prompt and installs nothing else, for ever. Waiting an hour for that is not patience.
     private(set) var bootEndedWithoutStepsAt: Date?
+    /// The instance id of the seed last rewritten here, for the screen to show.
+    private(set) var lastSeedInstanceID: String?
     /// Set while a machine is being started, so the screen can disable its controls.
     private(set) var isBusy = false
     /// The protocol the server inside the guest answered with, once it did.
@@ -68,7 +70,6 @@ final class LocalMachineHost {
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     /// One automatic start per launch: the screen's `.task` can run again, and a second attempt after
     /// a refusal would only defeat the refusal.
-    @ObservationIgnored private var hasAttemptedAutoStart = false
     @ObservationIgnored private let store = LocalMachineStore.shared
     @ObservationIgnored private let preferences = LocalPreferences.shared
 
@@ -139,6 +140,20 @@ final class LocalMachineHost {
 
     /// Reads the code-signing flags and the debugger's presence, at the moments that can change
     /// them: launch, before a start, and when the app comes back to the foreground.
+    /// Says so when the last start ended the app, which is what a start without JIT does.
+    ///
+    /// Nothing is started here: a machine runs because its Start button was tapped. The note exists
+    /// so the previous crash is not a mystery, and it is cleared as soon as it is read.
+    func reportLastStartIfItCrashed() {
+        guard UserDefaults.standard.bool(forKey: Self.startInFlightKey) else { return }
+        UserDefaults.standard.set(false, forKey: Self.startInFlightKey)
+        LocalLog.write("the previous start ended the process")
+        state = .failed(
+            "The last start ended the app. The guest's code only runs in a process with JIT: open "
+                + "this app from LiveContainer with JIT enabled, then tap Start."
+        )
+    }
+
     func refreshJIT() {
         if !jitVerified, ExecutableRegion.didRunCode {
             // A region claimed in this process already ran an instruction.
@@ -161,36 +176,6 @@ final class LocalMachineHost {
         store.upsert(record)
         refreshMachines()
         return record
-    }
-
-    /// Starts the last machine on launch, so the app's reason to exist is one tap from the home
-    /// screen rather than a manual start every time — unless the last start crashed, or this process
-    /// plainly has no JIT, either of which would only turn the launch into another crash.
-    func startLastMachineIfNeeded() {
-        guard !hasAttemptedAutoStart else { return }
-        hasAttemptedAutoStart = true
-        refreshJIT()
-        LocalLog.write("auto-start considered: \(machines.count) machine(s), jit=\(String(describing: jitAvailable))")
-        guard state == .stopped, machine == nil, let record = machines.first else { return }
-
-        let defaults = UserDefaults.standard
-        if defaults.bool(forKey: Self.startInFlightKey) {
-            defaults.set(false, forKey: Self.startInFlightKey)
-            state = .failed(
-                "The last start ended in a crash, so the machine was left stopped. The guest's code "
-                    + "only runs in a process with JIT: open this app from LiveContainer with JIT "
-                    + "enabled, then tap Start."
-            )
-            return
-        }
-        guard jitAvailable != false else {
-            state = .failed(
-                "This process has no JIT, so the guest's code could not run and starting it would "
-                    + "end the app. Start the app from LiveContainer with JIT enabled."
-            )
-            return
-        }
-        start(machineID: record.id)
     }
 
     /// Starts a machine and watches its forwarded port for the server.
@@ -222,7 +207,7 @@ final class LocalMachineHost {
         state = .booting
         runningMachineID = startable.id
         // Written before the engine touches guest code: if the process has no JIT, iOS kills it here
-        // rather than returning an error, and the next launch has to know that happened.
+        // rather than returning an error, and the next launch reports it instead of repeating it.
         UserDefaults.standard.set(true, forKey: Self.startInFlightKey)
         consoleLines = []
         bootSteps = []
@@ -312,16 +297,28 @@ final class LocalMachineHost {
             password: password,
             username: record.username
         )
+        let instanceID = "\(record.id)-\(UUID().uuidString)"
+        let metaData = GuestProvisioning.metaData(
+            instanceID: instanceID,
+            hostname: DistroImage.hostname(for: record.imageID)
+        )
         let seed = try CloudInitSeed.image(
             userData: GuestProvisioning.userData(settings: settings),
-            metaData: GuestProvisioning.metaData(
-                instanceID: "\(record.id)-\(UUID().uuidString)",
-                hostname: DistroImage.hostname(for: record.imageID)
-            )
+            metaData: metaData
         )
-        try seed.write(to: LocalMachineFiles(id: record.id).seedDisk, options: .atomic)
+        let destination = LocalMachineFiles(id: record.id).seedDisk
+        try seed.write(to: destination, options: .atomic)
+        // Read it back: a seed that was not written is indistinguishable from a boot that ignores
+        // it, and the two need different answers.
+        let written = try Data(contentsOf: destination)
+        guard written.count == seed.count, written.range(of: Data(instanceID.utf8)) != nil else {
+            throw LocalRepairError.seedNotWritten
+        }
         state = .stopped
-        LocalLog.write("rewrote the seed for \(record.id); the next start installs again")
+        lastSeedInstanceID = instanceID
+        LocalLog.write(
+            "rewrote the seed for \(record.id): \(written.count) bytes, instance \(instanceID)"
+        )
     }
 
     /// Deletes a machine's files, its record and its secret.
@@ -507,6 +504,7 @@ nonisolated enum LocalRepairError: Error, Equatable, LocalizedError {
     case notInstalled
     case running
     case noPassword
+    case seedNotWritten
 
     var errorDescription: String? {
         switch self {
@@ -517,6 +515,9 @@ nonisolated enum LocalRepairError: Error, Equatable, LocalizedError {
         case .noPassword:
             "The machine's server password is missing from the keychain, so a new seed would have "
                 + "nothing to give it."
+        case .seedNotWritten:
+            "The seed was written but does not read back as the one just built, so the guest would "
+                + "boot the old one."
         }
     }
 }
