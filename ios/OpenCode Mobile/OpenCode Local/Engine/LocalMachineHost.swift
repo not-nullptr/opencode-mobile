@@ -44,8 +44,12 @@ final class LocalMachineHost {
     private(set) var state: State = .stopped
     /// The last lines the guest wrote to its serial console, newest last, for the machine screen.
     private(set) var consoleLines: [String] = []
-    /// The first-boot script's steps, as the guest reported them.
+    /// The first-boot script's steps, as the guest reported them, plus the app's own "waiting for
+    /// the server" row.
     private(set) var bootSteps: [String] = []
+    /// How many steps the *guest* printed. The app adds rows of its own, so counting the list cannot
+    /// answer "did the install script ever speak?".
+    private(set) var guestStepCount = 0
     /// When the guest last wrote to its console. A long, quiet install is normal; a console that
     /// says nothing at all for half an hour is not.
     private(set) var lastConsoleAt: Date?
@@ -211,6 +215,7 @@ final class LocalMachineHost {
         UserDefaults.standard.set(true, forKey: Self.startInFlightKey)
         consoleLines = []
         bootSteps = []
+        guestStepCount = 0
         lastConsoleAt = nil
         bootEndedWithoutStepsAt = nil
         detectedProtocol = nil
@@ -399,6 +404,7 @@ final class LocalMachineHost {
         case .booted:
             appendConsole("The guest's kernel is up.")
         case let .step(name):
+            guestStepCount += 1
             // Heartbeats repeat a step's name with its elapsed time, so the list keeps the newest
             // wording instead of growing a row every twenty seconds.
             if bootSteps.last?.hasPrefix(Self.heartbeatPrefix(of: name)) == true,
@@ -410,7 +416,7 @@ final class LocalMachineHost {
         case let .serverReady(flavour, port):
             bootSteps.append("\(flavour) server listening on guest port \(port)")
         case .loginPrompt, .bootFinished:
-            if bootEndedWithoutStepsAt == nil, bootSteps.isEmpty {
+            if bootEndedWithoutStepsAt == nil, guestStepCount == 0 {
                 bootEndedWithoutStepsAt = Date()
             }
         case let .failed(reason):
@@ -451,8 +457,9 @@ final class LocalMachineHost {
                     self.bootSteps.append("waiting for the server on port \(record.hostPort)")
                 }
                 if let ended = self.bootEndedWithoutStepsAt,
-                   self.bootSteps.isEmpty,
+                   self.guestStepCount == 0,
                    Date().timeIntervalSince(ended) > Self.installNeverStartedSeconds {
+                    LocalLog.write("the guest's boot ended with no install steps; giving up")
                     self.stop()
                     self.state = .failed(
                         "The guest booted to a login prompt and never ran its install script: "

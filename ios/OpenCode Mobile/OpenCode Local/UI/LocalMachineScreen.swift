@@ -23,6 +23,11 @@ struct LocalMachineScreen: View {
     var body: some View {
         List {
             statusSection
+            // Straight under the reason, because a failed first boot is when it is needed and the
+            // bottom of a long list is not where anyone looks for it.
+            if host.state.isRunning == false {
+                repairSection
+            }
             if host.state.isRunning, let password = host.password(for: machine) {
                 pairingSection(password: password)
             }
@@ -32,7 +37,6 @@ struct LocalMachineScreen: View {
             specificationSection
             settingsSection
             consoleSection
-            repairSection
             deleteSection
         }
         .safeAreaInset(edge: .bottom) { bottomBar }
