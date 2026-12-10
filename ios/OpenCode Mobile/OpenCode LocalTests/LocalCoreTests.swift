@@ -225,9 +225,6 @@ struct GuestBootstrapTests {
         #expect(text.contains("| sed 's/[[:cntrl:]]//g' | cut -c1-120"))
     }
 
-        #expect(components?.queryItems?.first?.value == payload)
-    }
-
     @Test("Every long install is wrapped, so none of them goes quiet")
     func allLongStepsWrapped() {
         #expect(script(.official).contains("run_long 'the package index update'"))
