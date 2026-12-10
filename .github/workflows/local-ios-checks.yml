@@ -9,6 +9,9 @@ name: Local iOS Checks
 
 on:
   pull_request:
+    # `labeled` is what starts the guest script: it is minutes of downloading, so it runs when it is
+    # asked for rather than on every push.
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "ios/OpenCode Mobile/OpenCode Local/**"
       - "ios/OpenCode Mobile/OpenCode Local.xcodeproj/**"
