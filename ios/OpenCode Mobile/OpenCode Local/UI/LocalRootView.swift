@@ -9,6 +9,7 @@ import UIKit
 struct LocalRootView: View {
     @State private var host = LocalMachineHost.shared
     @State private var isShowingLog = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -41,7 +42,13 @@ struct LocalRootView: View {
         .task {
             // Once per launch: the auto-start refuses when this process has no JIT, or when the last
             // start ended the app.
+            host.refreshJIT()
             host.startLastMachineIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // A JIT provider attaches when the app is brought forward, so this is when the answer
+            // can change. Never read from a body: that is a syscall per redraw.
+            if phase == .active { host.refreshJIT() }
         }
     }
 
@@ -69,10 +76,15 @@ struct LocalRootView: View {
     }
 
     private var jitLine: String {
-        switch host.jitAvailable {
-        case .some(true): "JIT enabled — the guest can run"
-        case .some(false): "No JIT — start from LiveContainer with JIT on"
-        case .none: "JIT state unknown"
+        // Once guest code has run here, the flags are history: say what happened, not what a
+        // syscall thinks might happen.
+        if host.jitVerified { return "JIT is working" }
+        switch host.jitState {
+        case .ready: return "JIT enabled — the guest can run"
+        case .noDebugger: return "No debugger — start from LiveContainer with JIT on"
+        case .debuggerLeft: return "The debugger left — start again with JIT on"
+        case .notEligible: return "This build cannot run guest code"
+        case .unknown: return "JIT state unknown"
         }
     }
 

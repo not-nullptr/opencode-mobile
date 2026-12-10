@@ -247,6 +247,14 @@ nonisolated enum GuestProvisioning {
             return 1
         }
 
+        # The last line the install itself wrote, so a heartbeat says what it is doing and not only
+        # that it is doing something. npm's progress is in the log the whole time.
+        log_tail() {
+            # No escape sequences here: a stray backslash in this file is a newline by the time bash
+            # reads it, which is how this helper first came out broken.
+            tail -n 1 "$LOG_FILE" 2>/dev/null | sed 's/[[:cntrl:]]//g' | cut -c1-120
+        }
+
         # Runs one long command in the background and says how long it has been going, every 20
         # seconds, on the serial console. npm on an emulated CPU takes minutes and prints nothing
         # while it does, and a quiet console is indistinguishable from a hung one.
@@ -258,7 +266,7 @@ nonisolated enum GuestProvisioning {
             (
                 while sleep 20; do
                     local elapsed=$(($(date +%s) - started))
-                    say "$STEP_MARKER $what is still running ($((elapsed / 60))m$((elapsed % 60))s)"
+                    say "$STEP_MARKER $what is still running ($((elapsed / 60))m$((elapsed % 60))s): $(log_tail)"
                 done
             ) &
             ticker=$!

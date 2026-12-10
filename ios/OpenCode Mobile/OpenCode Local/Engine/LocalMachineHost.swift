@@ -75,8 +75,16 @@ final class LocalMachineHost {
     private static let startSettledSeconds = 5
 
     private static let maximumConsoleLines = 400
-    /// How long to keep looking for the server on the forwarded port, at 4 s intervals.
-    private static let probeAttempts = 150
+    /// How long to keep looking for the server on the forwarded port, at 4 s intervals: an hour.
+    ///
+    /// A first boot installs Node and opencode on emulated cores, which takes minutes, not the ten
+    /// that the original ceiling allowed — that ended in a "never answered" failure while the guest
+    /// was still working, which is a dead end the person cannot get out of.
+    private static let probeAttempts = 900
+
+    /// How long a guest may go without printing anything before it is treated as stuck. Installing
+    /// keeps saying where it is, so silence this long is not a slow install.
+    private static let silentGuestSeconds: TimeInterval = 600
 
     private init() {
         machines = store.records
@@ -99,11 +107,42 @@ final class LocalMachineHost {
         runningMachineID.flatMap { id in machines.first { $0.id == id } } ?? machines.first
     }
 
+    /// What this process can do about JIT, as it was when the flags were last read.
+    ///
+    /// Stored, not computed from a syscall: SwiftUI evaluates `jitAvailable` several times per
+    /// redraw, and reading the code-signing flags there made the strip flip to "no JIT" whenever the
+    /// answer wobbled mid-frame. `refreshJIT()` is the only thing that reads them.
+    private(set) var jitState: ExecutableRegion.JITState = .unknown
+
+    /// Set once guest code has run in this process.
+    ///
+    /// The flags predict whether code may run; a machine that started is proof that it did. After
+    /// that, a later reading — a debugger that detached after doing its work, a `sysctl` that came
+    /// back empty — must not turn the screen back into a warning about a process that is running.
+    private(set) var jitVerified = false
+
     /// Whether this process may run generated code, or `nil` when that cannot be told. The machine
-    /// screen warns on `false` before a start that would kill the app.
+    /// screen warns on `false` before a start that would kill the app. Cheap: no syscall.
     var jitAvailable: Bool? {
+        if jitVerified { return true }
+        return jitState == .unknown ? nil : jitState.isReady
+    }
+
+    /// Reads the code-signing flags and the debugger's presence, at the moments that can change
+    /// them: launch, before a start, and when the app comes back to the foreground.
+    func refreshJIT() {
+        if !jitVerified, ExecutableRegion.didRunCode {
+            // A region claimed in this process already ran an instruction.
+            jitVerified = true
+        }
+        // Always re-read: a new claim needs the debugger that is attached now, not the one that was
+        // attached when this process last ran guest code. The reading is cheap; calling it from a
+        // view body was not, which is why this is the only caller.
         let state = ExecutableRegion.state()
-        return state == .unknown ? nil : state.isReady
+        guard state != jitState else { return }
+        let previous = jitState
+        jitState = state
+        LocalLog.write("jit availability: \(previous) -> \(state)")
     }
 
     /// Installs a distro and keeps the record it produces.
@@ -121,6 +160,7 @@ final class LocalMachineHost {
     func startLastMachineIfNeeded() {
         guard !hasAttemptedAutoStart else { return }
         hasAttemptedAutoStart = true
+        refreshJIT()
         LocalLog.write("auto-start considered: \(machines.count) machine(s), jit=\(String(describing: jitAvailable))")
         guard state == .stopped, machine == nil, let record = machines.first else { return }
 
@@ -200,6 +240,8 @@ final class LocalMachineHost {
         self.machine = machine
         do {
             try machine.start(configuration)
+            // The guest is executing, so this process really can run generated code.
+            jitVerified = true
             var started = startable
             started.lastBootedAt = Date()
             store.upsert(started)
@@ -359,14 +401,38 @@ final class LocalMachineHost {
                     LocalKeepAlive.shared.machineIsReady(record: record)
                     return
                 }
+                // The guest is installing, not stuck: say what is being waited for, and give up
+                // only when the guest itself has stopped talking.
+                if self.bootSteps.last?.hasPrefix("waiting for the server") != true {
+                    self.bootSteps.append("waiting for the server on port \(record.hostPort)")
+                }
+                if let last = self.lastConsoleAt,
+                   Date().timeIntervalSince(last) > Self.silentGuestSeconds {
+                    self.state = .failed(
+                        "The guest has printed nothing for \(Int(Self.silentGuestSeconds / 60)) "
+                            + "minutes and its server has not answered on port \(record.hostPort). "
+                            + "The console below says where it stopped."
+                    )
+                    self.isBusy = false
+                    return
+                }
             }
             guard let self, self.runningMachineID == record.id else { return }
             self.state = .failed(
-                "The guest booted but its server never answered on port \(record.hostPort). "
-                    + "The console below says how far it got."
+                "The guest booted but its server did not answer on port \(record.hostPort) within "
+                    + "an hour. The console below says how far it got."
             )
             self.isBusy = false
         }
+    }
+
+    /// The address a client app opens: the same payload the pairing QR carries, as a link.
+    ///
+    /// Nothing declares the scheme yet, so the screen only offers it when iOS says something can
+    /// take it, and shows the code otherwise.
+    func storeAppURL(for record: LocalMachineRecord) -> URL? {
+        guard let payload = pairingPayload(for: record) else { return nil }
+        return LocalPairingLink.url(payload: payload)
     }
 
     /// Asks the server whether it is there, through the kit's own detection so the app also learns

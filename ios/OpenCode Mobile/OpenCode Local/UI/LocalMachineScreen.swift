@@ -14,6 +14,7 @@ struct LocalMachineScreen: View {
     @State private var isShowingSettings = false
     @State private var isShowingConsole = false
     @State private var isConfirmingDelete = false
+    @State private var isShowingPairingHelp = false
 
     private var isRunning: Bool { host.state.isRunning || host.state == .booting }
 
@@ -71,11 +72,10 @@ struct LocalMachineScreen: View {
     @ViewBuilder
     private var statusFooter: some View {
         if host.jitAvailable == false {
-            Text(
-                "This process has no JIT, so the guest cannot run: starting it would end the app "
-                    + "rather than fail. Start again from LiveContainer with JIT enabled."
-            )
-            .foregroundStyle(.orange)
+            // Each state says what to do about it, rather than one sentence for all of them: a
+            // debugger that left is not the same problem as a build that can never be debugged.
+            Text(host.jitState.explanation + " Starting the guest now would end the app.")
+                .foregroundStyle(.orange)
         } else if case let .failed(message) = host.state {
             Text(message).foregroundStyle(.red)
         }
@@ -113,7 +113,9 @@ struct LocalMachineScreen: View {
         } footer: {
             Text(
                 "The guest's server is on this device at \(host.baseURL(for: machine)). Scan this in "
-                    + "opencode mobile's pairing scanner, or add the address and password by hand."
+                    + "opencode mobile's pairing scanner, or add the address and password by hand. "
+                    + "You can leave this app: the machine keeps running while the silent-audio "
+                    + "keep-alive is on."
             )
         }
     }
@@ -277,11 +279,22 @@ struct LocalMachineScreen: View {
 
     private var bottomBar: some View {
         HStack(spacing: 12) {
-            if isRunning {
+            if host.state.isRunning {
+                // The point of the whole app: hand the machine to opencode and get out of the way.
+                Button {
+                    handOff()
+                } label: {
+                    Label("Open opencode", systemImage: "arrow.up.forward.app")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+            } else if isRunning {
                 Button(role: .destructive) {
                     host.stop()
                 } label: {
-                    Label("Stop", systemImage: "stop.circle")
+                    Label("Stop booting", systemImage: "stop.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -291,13 +304,27 @@ struct LocalMachineScreen: View {
                 Button {
                     host.start(machineID: machine.id)
                 } label: {
+                    // A start without JIT ends the app, and the next launch says so; the flags
+                    // wobble while a provider attaches, so they do not block the button.
                     Label("Start", systemImage: "play.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
-                .disabled(host.isBusy || host.jitAvailable == false)
+                .disabled(host.isBusy || host.jitState == .notEligible)
+            }
+
+            if host.state.isRunning {
+                Button(role: .destructive) {
+                    host.stop()
+                } label: {
+                    Image(systemName: "stop.circle").font(.body)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .accessibilityLabel("Stop")
             }
 
             Button {
@@ -314,6 +341,24 @@ struct LocalMachineScreen: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .background(.bar)
+        .alert("Pair it by hand", isPresented: $isShowingPairingHelp) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(
+                "Nothing on this device takes a pairing link yet. Scan the code above from opencode "
+                    + "mobile's pairing scanner, or copy the address and password into a Connection "
+                    + "Profile."
+            )
+        }
+    }
+
+    /// Opens the machine in the opencode app when iOS says something can take the link.
+    private func handOff() {
+        if let url = host.storeAppURL(for: machine), UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url)
+        } else {
+            isShowingPairingHelp = true
+        }
     }
 
     // MARK: - Values

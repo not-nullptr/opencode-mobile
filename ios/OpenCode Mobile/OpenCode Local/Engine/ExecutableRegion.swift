@@ -94,10 +94,15 @@ final class ExecutableRegion {
 
         // Only after the debugger authorized the pages: running code from them is what kills a
         // process that could not be authorized, so this is never a first test.
-        if state.isReady, !local_region_test(&region) {
-            local_region_free(&region)
-            isMapped = false
-            throw ExecutableRegionError.doesNotRun
+        if state.isReady {
+            guard local_region_test(&region) else {
+                local_region_free(&region)
+                isMapped = false
+                throw ExecutableRegionError.doesNotRun
+            }
+            // An instruction ran from the region. The flags predicted this; the instruction proves
+            // it, and from here on they are only needed to authorize another region.
+            Self.didRunCode = true
         }
         LocalLog.write("executable region: \(bytes >> 20) MB at \(UInt(bitPattern: executable)), "
             + "writable at \(UInt(bitPattern: writable))")
@@ -107,6 +112,11 @@ final class ExecutableRegion {
         guard isMapped else { return }
         local_region_free(&region)
     }
+
+    /// Set when a region claimed in this process ran an instruction, so the process has JIT whatever
+    /// the flags say next. Written once per claim, read by the screens; a new claim still asks the
+    /// flags, because a region can only be authorized while a debugger is attached.
+    nonisolated(unsafe) private(set) static var didRunCode = false
 
     /// What this process can do, from the code-signing flags and whether a debugger is tracing it.
     nonisolated static func state() -> JITState {

@@ -197,6 +197,26 @@ struct GuestBootstrapTests {
         #expect(text.contains("$what is still running ($((elapsed / 60))m$((elapsed % 60))s)"))
     }
 
+    @Test("A heartbeat carries the install's own last line, so it says what it is doing")
+    func heartbeatCarriesTheLogTail() {
+        let text = script(.official)
+        #expect(text.contains("$(log_tail)"))
+        #expect(text.contains("tail -n 1 \"$LOG_FILE\""))
+        // A backslash here once reached bash as a newline and split the helper in two.
+        #expect(!text.contains("log_tail() {
+    tail -n 1 \"$LOG_FILE\" 2>/dev/null | tr"))
+    }
+
+    @Test("The link and the code carry the same payload")
+    func pairingLinkMatchesTheCode() {
+        let payload = "{\"urls\":[\"http://127.0.0.1:49152/\"],\"username\":\"opencode\",\"password\":\"test\"}"
+        let url = LocalPairingLink.url(payload: payload)
+        #expect(url?.scheme == "opencode")
+        #expect(url?.host == "pair")
+        let components = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        #expect(components?.queryItems?.first?.value == payload)
+    }
+
     @Test("Every long install is wrapped, so none of them goes quiet")
     func allLongStepsWrapped() {
         #expect(script(.official).contains("run_long 'the package index update'"))
