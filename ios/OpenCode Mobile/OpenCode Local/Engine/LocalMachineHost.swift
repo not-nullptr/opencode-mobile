@@ -46,6 +46,9 @@ final class LocalMachineHost {
     private(set) var consoleLines: [String] = []
     /// The first-boot script's steps, as the guest reported them.
     private(set) var bootSteps: [String] = []
+    /// When the guest last wrote to its console. A long, quiet install is normal; a console that
+    /// says nothing at all for half an hour is not.
+    private(set) var lastConsoleAt: Date?
     /// Set while a machine is being started, so the screen can disable its controls.
     private(set) var isBusy = false
     /// The protocol the server inside the guest answered with, once it did.
@@ -174,6 +177,7 @@ final class LocalMachineHost {
         UserDefaults.standard.set(true, forKey: Self.startInFlightKey)
         consoleLines = []
         bootSteps = []
+        lastConsoleAt = nil
         detectedProtocol = nil
 
         let configuration = CrateMachineConfiguration(
@@ -301,7 +305,10 @@ final class LocalMachineHost {
 
     private func appendConsole(_ line: String) {
         guard !line.isEmpty else { return }
-        if consoleLines.last != line { consoleLines.append(line) }
+        if consoleLines.last != line {
+            consoleLines.append(line)
+            lastConsoleAt = Date()
+        }
         if consoleLines.count > Self.maximumConsoleLines {
             consoleLines.removeFirst(consoleLines.count - Self.maximumConsoleLines)
         }
@@ -312,13 +319,26 @@ final class LocalMachineHost {
         case .booted:
             appendConsole("The guest's kernel is up.")
         case let .step(name):
-            bootSteps.append(name)
+            // Heartbeats repeat a step's name with its elapsed time, so the list keeps the newest
+            // wording instead of growing a row every twenty seconds.
+            if bootSteps.last?.hasPrefix(Self.heartbeatPrefix(of: name)) == true,
+               bootSteps.last?.contains("still running") == true {
+                bootSteps[bootSteps.count - 1] = name
+            } else {
+                bootSteps.append(name)
+            }
         case let .serverReady(flavour, port):
             bootSteps.append("\(flavour) server listening on guest port \(port)")
         case let .failed(reason):
             state = .failed(reason)
             isBusy = false
         }
+    }
+
+    /// The part of a heartbeat line before its elapsed time, which is what repeats.
+    private static func heartbeatPrefix(of step: String) -> String {
+        guard let range = step.range(of: " is still running (") else { return step }
+        return String(step[..<range.lowerBound])
     }
 
     // MARK: - Looking for the server

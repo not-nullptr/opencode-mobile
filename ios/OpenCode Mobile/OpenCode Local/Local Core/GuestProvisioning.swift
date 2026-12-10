@@ -247,13 +247,35 @@ nonisolated enum GuestProvisioning {
             return 1
         }
 
+        # Runs one long command in the background and says how long it has been going, every 20
+        # seconds, on the serial console. npm on an emulated CPU takes minutes and prints nothing
+        # while it does, and a quiet console is indistinguishable from a hung one.
+        run_long() {
+            local what=$1 command=$2 started pid ticker status
+            started=$(date +%s)
+            sh -c "$command" >> "$LOG_FILE" 2>&1 &
+            pid=$!
+            (
+                while sleep 20; do
+                    local elapsed=$(($(date +%s) - started))
+                    say "$STEP_MARKER $what is still running ($((elapsed / 60))m$((elapsed % 60))s)"
+                done
+            ) &
+            ticker=$!
+            status=0
+            wait "$pid" || status=$?
+            kill "$ticker" 2>/dev/null || true
+            wait "$ticker" 2>/dev/null || true
+            return "$status"
+        }
+
         install_base_packages() {
             if command -v apt-get > /dev/null 2>&1; then
                 export DEBIAN_FRONTEND=noninteractive
-                apt-get update -qq >> "$LOG_FILE" 2>&1
-                apt-get install -y curl ca-certificates openssl >> "$LOG_FILE" 2>&1
+                run_long 'the package index update' 'apt-get update -qq' || return 1
+                run_long 'the base package install' 'apt-get install -y curl ca-certificates openssl' || return 1
             elif command -v pacman > /dev/null 2>&1; then
-                pacman -Sy --noconfirm curl ca-certificates openssl >> "$LOG_FILE" 2>&1
+                run_long 'the package install' 'pacman -Sy --noconfirm curl ca-certificates openssl' || return 1
             else
                 return 1
             fi
@@ -413,14 +435,18 @@ nonisolated enum GuestProvisioning {
             readonly OCD_SOURCE_B64=''
 
             install_server() {
+                say "$STEP_MARKER installing nodejs and npm"
                 if command -v apt-get > /dev/null 2>&1; then
-                    apt-get install -y nodejs npm >> "$LOG_FILE" 2>&1
+                    run_long 'the nodejs install' 'apt-get install -y nodejs npm' || return 1
                 elif command -v pacman > /dev/null 2>&1; then
-                    pacman -S --noconfirm nodejs npm >> "$LOG_FILE" 2>&1
+                    run_long 'the nodejs install' 'pacman -S --noconfirm nodejs npm' || return 1
                 else
                     return 1
                 fi
-                npm install -g opencode-ai@latest >> "$LOG_FILE" 2>&1
+                # The long one: hundreds of packages to fetch and unpack on one or two emulated
+                # cores. It reports its elapsed time on the console every 20 seconds.
+                say "$STEP_MARKER installing opencode with npm, the slow step"
+                run_long 'the npm install' 'npm install -g opencode-ai@latest' || return 1
             }
 
             server_binary() {
@@ -446,23 +472,23 @@ nonisolated enum GuestProvisioning {
                 source=$(decode "$OCD_SOURCE_B64")
                 case "$source" in
                     http://*|https://*)
-                        curl -fL --retry 3 --max-time 600 -o /usr/local/bin/ocd "$source" \
-                            >> "$LOG_FILE" 2>&1
+                        say "$STEP_MARKER downloading ocd"
+                        run_long 'the ocd download' "curl -fL --retry 3 --max-time 600 -o /usr/local/bin/ocd '$source'" || return 1
                         chmod 0755 /usr/local/bin/ocd
                         ;;
                     '')
                         # The published release for this platform, installed system wide. The
                         # installer's own path edits and service restart are for interactive users
                         # and would fight this unit.
-                        curl -fsSL --retry 3 --max-time 600 \
-                            https://raw.githubusercontent.com/sphinxid/ocd/main/scripts/install.sh \
-                            | OCD_INSTALL_DIR=/usr/local/bin OCD_NO_MODIFY_PATH=1 OCD_NO_RESTART=1 \
-                              bash -s -- --no-modify-path --no-restart >> "$LOG_FILE" 2>&1
+                        say "$STEP_MARKER downloading the ocd release"
+                        run_long 'the ocd install' 'curl -fsSL --retry 3 --max-time 600 https://raw.githubusercontent.com/sphinxid/ocd/main/scripts/install.sh | OCD_INSTALL_DIR=/usr/local/bin OCD_NO_MODIFY_PATH=1 OCD_NO_RESTART=1 bash -s -- --no-modify-path --no-restart' || return 1
                         ;;
                     *)
                         # Anything else is a build command the app chose; it runs in a scratch
-                        # directory and must leave an `ocd` on PATH.
-                        ( cd /tmp && bash -c "$source" ) >> "$LOG_FILE" 2>&1
+                        # directory and must leave an `ocd` on PATH. This can take tens of minutes,
+                        # so it reports its elapsed time as it goes.
+                        say "$STEP_MARKER building ocd, which can take a long while"
+                        run_long 'the ocd build' "cd /tmp && bash -c '$source'" || return 1
                         ;;
                 esac
             }

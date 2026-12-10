@@ -120,13 +120,28 @@ struct LocalMachineScreen: View {
 
     private var stepsSection: some View {
         Section {
-            ForEach(Array(host.bootSteps.enumerated()), id: \.offset) { _, step in
-                Label(step, systemImage: "checkmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            ForEach(Array(host.bootSteps.enumerated()), id: \.offset) { index, step in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if index == host.bootSteps.count - 1 {
+                        // The newest step is the one running: a spinner while the guest works, and
+                        // its own elapsed time in the text, refreshed every twenty seconds.
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+                    }
+                    Text(step)
+                        .font(.footnote)
+                        .foregroundStyle(index == host.bootSteps.count - 1 ? .primary : .secondary)
+                }
             }
         } header: {
             Text("Starting the guest")
+        } footer: {
+            Text(
+                "The first boot installs the server inside the guest. npm on an emulated CPU takes "
+                    + "minutes and prints nothing, so the guest says how long it has been working "
+                    + "every twenty seconds."
+            )
         }
     }
 
@@ -210,8 +225,18 @@ struct LocalMachineScreen: View {
                 }
             }
         } footer: {
-            if !isShowingConsole, let last = host.consoleLines.last {
-                Text(last).font(.system(size: 11, design: .monospaced))
+            VStack(alignment: .leading, spacing: 4) {
+                if !isShowingConsole, let last = host.consoleLines.last {
+                    Text(last).font(.system(size: 11, design: .monospaced))
+                }
+                if let last = host.lastConsoleAt, !host.state.isRunning {
+                    // A guest that stopped talking is worth knowing about; a guest mid-install is
+                    // quiet for minutes at a time, which is why this is a time and not a verdict.
+                    TimelineView(.periodic(from: .now, by: 5)) { context in
+                        Text("The guest last wrote \(LocalFormat.duration(context.date.timeIntervalSince(last))) ago.")
+                            .font(.caption2)
+                    }
+                }
             }
         }
     }

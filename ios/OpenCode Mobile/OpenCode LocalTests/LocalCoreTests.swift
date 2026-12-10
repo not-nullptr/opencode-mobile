@@ -170,6 +170,49 @@ struct LocalVMOptionsTests {
     }
 }
 
+/// The guest script is the only part of the install that runs where the app cannot see it, so what it
+/// promises the console has to be in the text: a step for the slow install, and a heartbeat while it
+/// runs, because npm prints nothing for minutes at a time.
+@Suite("Guest bootstrap")
+struct GuestBootstrapTests {
+    private func script(_ flavour: GuestServerSettings.Flavour, source: String? = nil) -> String {
+        GuestProvisioning.bootstrapScript(
+            settings: GuestServerSettings(flavour: flavour, password: "test-password", ocdSource: source)
+        )
+    }
+
+    @Test("The npm install is announced and runs with a heartbeat")
+    func officialSaysWhereItIs() {
+        let text = script(.official)
+        #expect(text.contains("say \"$STEP_MARKER installing nodejs and npm\""))
+        #expect(text.contains("run_long 'the nodejs install' 'apt-get install -y nodejs npm'"))
+        #expect(text.contains("say \"$STEP_MARKER installing opencode with npm, the slow step\""))
+        #expect(text.contains("run_long 'the npm install' 'npm install -g opencode-ai@latest'"))
+    }
+
+    @Test("The heartbeat repeats the step name and an elapsed time every twenty seconds")
+    func heartbeatShape() {
+        let text = script(.official)
+        #expect(text.contains("while sleep 20; do"))
+        #expect(text.contains("$what is still running ($((elapsed / 60))m$((elapsed % 60))s)"))
+    }
+
+    @Test("Every long install is wrapped, so none of them goes quiet")
+    func allLongStepsWrapped() {
+        #expect(script(.official).contains("run_long 'the package index update'"))
+        #expect(script(.ocd).contains("run_long 'the ocd install'"))
+        #expect(script(.ocd, source: "https://example.com/ocd").contains("run_long 'the ocd download'"))
+        #expect(script(.ocd, source: "cargo build --release").contains("run_long 'the ocd build'"))
+    }
+
+    @Test("A failed install returns its status instead of reporting success")
+    func failuresPropagate() {
+        let text = script(.official)
+        #expect(text.contains("wait \"$pid\" || status=$?"))
+        #expect(text.contains("run_long 'the npm install' 'npm install -g opencode-ai@latest' || return 1"))
+    }
+}
+
 /// The catalog is the only thing that says where an image comes from; a format it does not
 /// understand has to fail loudly instead of showing a half-empty list.
 @Suite("Distro catalog")
