@@ -34,44 +34,7 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     var installedAt: Date
     var lastBootedAt: Date?
 
-    /// Decodes a record written by any version of the app.
-    ///
-    /// The record grew as the feature did — the flavour, the CPU count, the per-CPU region and the
-    /// command line were all added after the first installs — and a single missing key used to lose
-    /// every machine with it, which showed the install screen while the disks sat there. Only the id
-    /// is required, because that is what the files are named after; everything else has a default.
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
-        guard !id.isEmpty else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .id,
-                in: container,
-                debugDescription: "A machine record without an id names no files."
-            )
-        }
-        self.id = id
-        imageID = try container.decodeIfPresent(String.self, forKey: .imageID) ?? id
-        distroName = try container.decodeIfPresent(String.self, forKey: .distroName) ?? "Linux"
-        version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
-        cmdline = try container.decodeIfPresent(String.self, forKey: .cmdline) ?? ""
-        memoryGB = try container.decodeIfPresent(Int.self, forKey: .memoryGB)
-            ?? LocalVMOptions.defaultMemoryGB
-        diskGB = try container.decodeIfPresent(Int.self, forKey: .diskGB)
-            ?? LocalVMOptions.defaultDiskGB
-        cpuCount = try container.decodeIfPresent(Int.self, forKey: .cpuCount)
-        perCoreRegionMB = try container.decodeIfPresent(Int.self, forKey: .perCoreRegionMB)
-        flavour = try container.decodeIfPresent(GuestServerSettings.Flavour.self, forKey: .flavour)
-            ?? .official
-        guestPort = try container.decodeIfPresent(Int.self, forKey: .guestPort)
-            ?? Self.defaultGuestPort
-        hostPort = try container.decodeIfPresent(Int.self, forKey: .hostPort) ?? Self.defaultGuestPort
-        username = try container.decodeIfPresent(String.self, forKey: .username) ?? "opencode"
-        installedAt = try container.decodeIfPresent(Date.self, forKey: .installedAt) ?? Date()
-        lastBootedAt = try container.decodeIfPresent(Date.self, forKey: .lastBootedAt)
-    }
-
-    private enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey {
         case id, imageID, distroName, version, cmdline, memoryGB, diskGB, cpuCount
         case perCoreRegionMB, flavour, guestPort, hostPort, username, installedAt, lastBootedAt
     }
@@ -106,6 +69,46 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     }
 
     static let defaultGuestPort = 4096
+}
+
+
+    /// Hand-written decoding, in an extension so the record keeps its memberwise initialiser.
+///
+/// The record grew as the feature did — the flavour, the CPU count, the per-CPU region and the
+/// command line were all added after the first installs — and one missing key used to lose every
+/// machine with it, which showed the install screen while the disks sat there. Only the id is
+/// required, because that is what the files are named after; everything else has a default.
+extension LocalMachineRecord {
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        guard !id.isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .id,
+                in: container,
+                debugDescription: "A machine record without an id names no files."
+            )
+        }
+        self.id = id
+        imageID = try container.decodeIfPresent(String.self, forKey: .imageID) ?? id
+        distroName = try container.decodeIfPresent(String.self, forKey: .distroName) ?? "Linux"
+        version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
+        cmdline = try container.decodeIfPresent(String.self, forKey: .cmdline) ?? ""
+        memoryGB = try container.decodeIfPresent(Int.self, forKey: .memoryGB)
+            ?? LocalVMOptions.defaultMemoryGB
+        diskGB = try container.decodeIfPresent(Int.self, forKey: .diskGB)
+            ?? LocalVMOptions.defaultDiskGB
+        cpuCount = try container.decodeIfPresent(Int.self, forKey: .cpuCount)
+        perCoreRegionMB = try container.decodeIfPresent(Int.self, forKey: .perCoreRegionMB)
+        flavour = try container.decodeIfPresent(GuestServerSettings.Flavour.self, forKey: .flavour)
+            ?? .official
+        guestPort = try container.decodeIfPresent(Int.self, forKey: .guestPort)
+            ?? Self.defaultGuestPort
+        hostPort = try container.decodeIfPresent(Int.self, forKey: .hostPort) ?? Self.defaultGuestPort
+        username = try container.decodeIfPresent(String.self, forKey: .username) ?? "opencode"
+        installedAt = try container.decodeIfPresent(Date.self, forKey: .installedAt) ?? Date()
+        lastBootedAt = try container.decodeIfPresent(Date.self, forKey: .lastBootedAt)
+    }
 }
 
 /// Where one machine's files live.
