@@ -142,6 +142,8 @@ struct LocalVMOptionsTests {
         #expect(minimal.memoryGB == LocalVMOptions.defaultMemoryGB)
         #expect(minimal.flavour == .official)
         #expect(minimal.guestPort == LocalMachineRecord.defaultGuestPort)
+        #expect(minimal.hostPort == LocalMachineRecord.defaultHostPort)
+        #expect(LocalMachineRecord.defaultHostPort == LocalMachineRecord.defaultGuestPort)
     }
 
     @Test("A record with no id is refused: the id names its files")
@@ -203,6 +205,81 @@ struct LocalVMOptionsTests {
     func diskChoicesFallback() {
         let choices = LocalVMOptions.diskChoices(forImageGB: 60, deviceFreeGB: 512)
         #expect(choices == [68])
+    }
+}
+
+/// The port is the machine's for good and the config editor's file rides in the seed, so both are
+/// decided in text the tests can read.
+@Suite("Address and config")
+struct AddressAndConfigTests {
+    @Test("A port below 1024 or above the field's range is refused")
+    func portRange() {
+        #expect(!LocalPortAllocator.isValid(port: 80))
+        #expect(!LocalPortAllocator.isValid(port: 1023))
+        #expect(LocalPortAllocator.isValid(port: 1024))
+        #expect(LocalPortAllocator.isValid(port: 4096))
+        #expect(LocalPortAllocator.isValid(port: 65535))
+        #expect(!LocalPortAllocator.isValid(port: 65536))
+        #expect(!LocalPortAllocator.isValid(port: 0))
+    }
+
+    @Test("The address is the port, and nothing about it moves")
+    func baseURLFollowsThePort() {
+        var record = LocalMachineRecord(
+            id: "test",
+            imageID: "arch",
+            distroName: "Arch",
+            version: "2026.12.01",
+            cmdline: "console=ttyAMA0",
+            memoryGB: 2,
+            diskGB: 16,
+            cpuCount: 2,
+            perCoreRegionMB: PerCoreRegionSize.mb64.rawValue,
+            flavour: .ocd,
+            guestPort: 4096,
+            hostPort: 14122,
+            username: "opencode",
+            installedAt: Date(timeIntervalSince1970: 760_000_000),
+            lastBootedAt: nil
+        )
+        record.hostPort = 14122
+        #expect(record.baseURL == "http://127.0.0.1:14122/")
+    }
+
+    @Test("The config path is the server account's own file")
+    func configPath() {
+        #expect(
+            GuestProvisioning.configPath(account: "agent")
+                == "/home/agent/.config/opencode/opencode.jsonc"
+        )
+    }
+
+    @Test("A config document is carried in the seed as base64 and written for the account")
+    func configTravelsInTheSeed() {
+        let document = "// theme: dark"
+        let text = GuestProvisioning.bootstrapScript(
+            settings: GuestServerSettings(
+                flavour: .ocd,
+                password: "test-password",
+                configFile: document
+            )
+        )
+        let encoded = Data(document.utf8).base64EncodedString()
+        #expect(text.contains(encoded))
+        #expect(text.contains("/home/agent/.config/opencode/opencode.jsonc"))
+        #expect(text.contains("writing the opencode config"))
+        #expect(text.contains("fail 'config-failed'"))
+        // The account owns the file, so the server can write it back when it saves settings.
+        #expect(text.contains("chmod 0600 \"$CONFIG_FILE\""))
+    }
+
+    @Test("No document means no file: the image's own config is left alone")
+    func noDocumentWritesNothing() {
+        let text = GuestProvisioning.bootstrapScript(
+            settings: GuestServerSettings(flavour: .ocd, password: "test-password")
+        )
+        #expect(text.contains("readonly CONFIG_FILE_B64=''"))
+        #expect(!text.contains("writing the opencode config"))
     }
 }
 

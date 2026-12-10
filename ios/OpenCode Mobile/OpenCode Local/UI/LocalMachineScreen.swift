@@ -12,6 +12,10 @@ struct LocalMachineScreen: View {
     @State private var host = LocalMachineHost.shared
     @State private var preferences = LocalPreferences.shared
     @State private var isShowingSettings = false
+    @State private var isShowingConfig = false
+    @State private var isChangingPort = false
+    @State private var portText = ""
+    @State private var portError: String?
     @State private var isShowingConsole = false
     @State private var isConfirmingDelete = false
     @State private var didCopyAddress = false
@@ -35,6 +39,7 @@ struct LocalMachineScreen: View {
                 stepsSection
             }
             specificationSection
+            serverSection
             settingsSection
             consoleSection
             deleteSection
@@ -42,6 +47,21 @@ struct LocalMachineScreen: View {
         .safeAreaInset(edge: .bottom) { bottomBar }
         .sheet(isPresented: $isShowingSettings) {
             LocalSettingsScreen()
+        }
+        .sheet(isPresented: $isShowingConfig) {
+            LocalConfigScreen(machine: machine)
+        }
+        .alert("Port", isPresented: $isChangingPort) {
+            TextField("4096", text: $portText)
+                .keyboardType(.numberPad)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { savePort() }
+        } message: {
+            if let portError {
+                Text(portError)
+            } else {
+                Text("The port on this device the server is reached on, between 1024 and 65535.")
+            }
         }
         .alert("Delete this machine?", isPresented: $isConfirmingDelete) {
             Button("Keep it", role: .cancel) {}
@@ -167,6 +187,40 @@ struct LocalMachineScreen: View {
     }
 
     // MARK: - Settings
+
+    /// The port the server is reached on, and the file the server reads its own settings from.
+    private var serverSection: some View {
+        Section {
+            LabeledContent("Port") {
+                Text("\(machine.hostPort)").monospacedDigit()
+            }
+            Button("Change port") {
+                portText = "\(machine.hostPort)"
+                portError = nil
+                isChangingPort = true
+            }
+            .disabled(isRunning)
+
+            Button {
+                isShowingConfig = true
+            } label: {
+                LabeledContent("opencode.jsonc") {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(.plain)
+        } header: {
+            Text("Server")
+        } footer: {
+            Text(
+                "The address is fixed for this machine, so a paired profile keeps working: "
+                    + host.baseURL(for: machine) + ". The config file is written into the guest at "
+                    + "each start, which is when the server reads it."
+            )
+        }
+    }
 
     private var settingsSection: some View {
         Section {
@@ -328,6 +382,20 @@ struct LocalMachineScreen: View {
 
     // MARK: - Action bar
 
+    private func savePort() {
+        guard let port = Int(portText) else {
+            portError = LocalPortError.outOfRange.errorDescription
+            isChangingPort = true
+            return
+        }
+        do {
+            try host.setHostPort(port, machineID: machine.id)
+        } catch {
+            portError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            isChangingPort = true
+        }
+    }
+
     private var bottomBar: some View {
         HStack(spacing: 12) {
             if host.state.isRunning {
@@ -404,6 +472,14 @@ struct LocalMachineScreen: View {
 
     private var cpuRange: ClosedRange<Int> { LocalVMOptions.cpuRange() }
 
+    /// Keeps the port a number in range: a rejected keystroke leaves the last good value.
+    private var portBinding: Binding<Int> {
+        Binding(
+            get: { preferences.hostPort },
+            set: { if LocalPortAllocator.isValid(port: $0) { preferences.hostPort = $0 } }
+        )
+    }
+
     private var statusColor: Color {
         switch host.state {
         case .running: .green
@@ -473,6 +549,12 @@ struct LocalSettingsScreen: View {
                         ForEach(GuestServerSettings.Flavour.allCases, id: \.self) { flavour in
                             Text(flavour.title).tag(flavour)
                         }
+                    }
+                    LabeledContent("Port") {
+                        TextField("4096", value: portBinding, format: .number)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .monospacedDigit()
                     }
                 } header: {
                     Text("New machines")

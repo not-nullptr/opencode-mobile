@@ -23,6 +23,7 @@ final class LocalPreferences {
         static let cpuCount = "local_cpu_count"
         static let diskGB = "local_disk_gb"
         static let flavour = "local_server_flavour"
+        static let hostPort = "local_host_port"
         static let autoPair = "local_auto_pair"
     }
 
@@ -64,6 +65,12 @@ final class LocalPreferences {
         didSet { defaults.set(flavour.rawValue, forKey: Key.flavour) }
     }
 
+    /// The loopback port a new machine's server is reached on. Fixed for the machine once installed;
+    /// this is what the next install uses.
+    var hostPort: Int {
+        didSet { defaults.set(hostPort, forKey: Key.hostPort) }
+    }
+
     /// Whether a machine that comes up adds and selects its own Connection Profile without asking.
     var autoPair: Bool {
         didSet { defaults.set(autoPair, forKey: Key.autoPair) }
@@ -79,6 +86,7 @@ final class LocalPreferences {
             Key.cpuCount: LocalVMOptions.defaultCPUCount(cores: ProcessInfo.processInfo.activeProcessorCount),
             Key.diskGB: LocalVMOptions.defaultDiskGB,
             Key.flavour: GuestServerSettings.Flavour.official.rawValue,
+            Key.hostPort: LocalMachineRecord.defaultHostPort,
             Key.autoPair: true,
         ])
         keepAliveWithAudio = defaults.bool(forKey: Key.keepAliveWithAudio)
@@ -88,6 +96,8 @@ final class LocalPreferences {
         cpuCount = defaults.integer(forKey: Key.cpuCount)
         diskGB = defaults.integer(forKey: Key.diskGB)
         flavour = GuestServerSettings.Flavour(rawValue: defaults.string(forKey: Key.flavour) ?? "") ?? .official
+        let savedPort = defaults.integer(forKey: Key.hostPort)
+        hostPort = LocalPortAllocator.isValid(port: savedPort) ? savedPort : LocalMachineRecord.defaultHostPort
         autoPair = defaults.bool(forKey: Key.autoPair)
     }
 }

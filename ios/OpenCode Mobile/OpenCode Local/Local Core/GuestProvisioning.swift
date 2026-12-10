@@ -43,6 +43,9 @@ nonisolated struct GuestServerSettings: Equatable, Sendable {
     var password: String
     /// Exported to the server as `OPENCODE_SERVER_USERNAME`.
     var username: String
+    /// The `opencode.jsonc` the app writes into the guest at every start, or nil to leave whatever
+    /// the image ships with alone.
+    var configFile: String?
     /// For `.ocd`: an http(s) URL of a binary, or a command that installs one in the guest. Nil
     /// installs the published ocd release for the guest's platform. Ignored by `.official`.
     var ocdSource: String?
@@ -54,12 +57,14 @@ nonisolated struct GuestServerSettings: Equatable, Sendable {
         port: Int = GuestProvisioning.defaultPort,
         password: String,
         username: String = GuestProvisioning.defaultUsername,
+        configFile: String? = nil,
         ocdSource: String? = nil
     ) {
         self.flavour = flavour
         self.port = port
         self.password = password
         self.username = username
+        self.configFile = configFile
         self.ocdSource = ocdSource
     }
 }
@@ -93,6 +98,11 @@ nonisolated enum GuestProvisioning {
     static let serialConsolePath = "/dev/ttyAMA0"
     /// The port the server listens on when the settings do not say otherwise.
     static let defaultPort = 4096
+    /// The file the app's config editor edits, as the server's own account sees it.
+    static func configPath(account: String) -> String {
+        "/home/\(account)/.config/opencode/opencode.jsonc"
+    }
+
     /// The Basic Auth username the server expects when the settings do not say otherwise.
     static let defaultUsername = "opencode"
 
@@ -167,6 +177,7 @@ nonisolated enum GuestProvisioning {
     static func bootstrapScript(settings: GuestServerSettings) -> String {
         let port = clampedPort(settings.port)
         let encodedEnvironment = Data(environmentFile(settings: settings).utf8).base64EncodedString()
+        let encodedConfig = settings.configFile.map { Data($0.utf8).base64EncodedString() } ?? ""
         let usernameAssignment = shellWord(
             "Environment=OPENCODE_SERVER_USERNAME=" + systemdValue(settings.username)
         )
@@ -194,6 +205,8 @@ nonisolated enum GuestProvisioning {
         readonly STATE_DIR='/etc/opencode-local'
         readonly STATE_FILE='\#(stateFilePath)'
         readonly ENV_FILE='\#(environmentFilePath)'
+        readonly CONFIG_FILE=\#(shellWord(configPath(account: accountName)))
+        readonly CONFIG_FILE_B64='\#(encodedConfig)'
         readonly UNIT_NAME='\#(unitName)'
         readonly UNIT_PATH='/etc/systemd/system/opencode-server.service'
         readonly LOG_FILE='/var/log/opencode-local-bootstrap.log'
@@ -244,6 +257,16 @@ nonisolated enum GuestProvisioning {
             ( umask 077; decode "$ENV_FILE_B64" > "$ENV_FILE" )
             chown root:root "$ENV_FILE"
             chmod 0600 "$ENV_FILE"
+        }
+
+        # The editor's file, written by us rather than by hand inside a VM: the account owns it, and
+        # an empty document leaves the image's own config in place.
+        write_config() {
+            [ -n "$CONFIG_FILE_B64" ] || return 0
+            install -d -m 0700 "/home/$ACCOUNT/.config/opencode"
+            decode "$CONFIG_FILE_B64" > "$CONFIG_FILE"
+            chown -R "$ACCOUNT:$ACCOUNT" "/home/$ACCOUNT/.config" 2>/dev/null || true
+            chmod 0600 "$CONFIG_FILE"
         }
 
         wait_for_dns() {
@@ -474,6 +497,11 @@ nonisolated enum GuestProvisioning {
 
             say "$STEP_MARKER writing the server environment"
             write_environment || fail 'environment-failed'
+
+            if [ -n "$CONFIG_FILE_B64" ]; then
+                say "$STEP_MARKER writing the opencode config"
+                write_config || fail 'config-failed'
+            fi
 
             install -d -m 0755 "/home/$ACCOUNT"
             chown "$ACCOUNT:$ACCOUNT" "/home/$ACCOUNT" 2>/dev/null || true

@@ -195,21 +195,34 @@ final class LocalMachineHost {
             return
         }
 
-        // The machine keeps its port across launches; if another app took it while this one was
-        // away, the engine would skip the forward and the server would be unreachable.
-        var startable = record
-        if !LocalPortAllocator.isFree(port: record.hostPort) {
-            startable.hostPort = LocalPortAllocator.freePort()
-            store.upsert(startable)
-            refreshMachines()
+        // The seed is rebuilt on every start, so the password, the flavour and the editor's config
+        // are the ones this boot gets rather than the ones the install had.
+        do {
+            try writeSeed(for: record)
+        } catch {
+            state = .failed(
+                (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            )
+            return
         }
 
-        LocalLog.write("starting \(startable.id): \(startable.memoryGB) GB guest RAM, "
-            + "\(startable.cpus) cpus × \(startable.perCoreRegion.label) region, "
-            + "host port \(startable.hostPort)")
+        // The port is the machine's for good, because a Connection Profile is paired against the
+        // address it makes. If something else on the device holds it the forward would be skipped
+        // and the server silently unreachable, so this says so instead of moving it.
+        guard LocalPortAllocator.isFree(port: record.hostPort) else {
+            state = .failed(
+                "Port \(record.hostPort) is already in use on this device, so its server could not be "
+                    + "reached there. Free the port, or change it in Settings, then start again."
+            )
+            return
+        }
+
+        LocalLog.write("starting \(record.id): \(record.memoryGB) GB guest RAM, "
+            + "\(record.cpus) cpus × \(record.perCoreRegion.label) region, "
+            + "host port \(record.hostPort)")
         isBusy = true
         state = .booting
-        runningMachineID = startable.id
+        runningMachineID = record.id
         // Written before the engine touches guest code: if the process has no JIT, iOS kills it here
         // rather than returning an error, and the next launch reports it instead of repeating it.
         UserDefaults.standard.set(true, forKey: Self.startInFlightKey)
@@ -226,11 +239,11 @@ final class LocalMachineHost {
             cmdline: record.cmdline,
             rootDiskPath: files.rootDisk.path,
             seedDiskPath: files.seedDisk.path,
-            memoryBytes: LocalDeviceMemory.guestBytes(forGB: startable.memoryGB),
-            cpuCount: startable.cpus,
-            executableRegionBytes: startable.regionBytes,
-            hostPort: UInt16(startable.hostPort),
-            guestPort: UInt16(startable.guestPort)
+            memoryBytes: LocalDeviceMemory.guestBytes(forGB: record.memoryGB),
+            cpuCount: record.cpus,
+            executableRegionBytes: record.regionBytes,
+            hostPort: UInt16(record.hostPort),
+            guestPort: UInt16(record.guestPort)
         )
 
         let machine = CrateMachine(
@@ -242,7 +255,7 @@ final class LocalMachineHost {
             try machine.start(configuration)
             // The guest is executing, so this process really can run generated code.
             jitVerified = true
-            var started = startable
+            var started = record
             started.lastBootedAt = Date()
             store.upsert(started)
             refreshMachines()
@@ -293,6 +306,16 @@ final class LocalMachineHost {
     func reprovision(machineID: String) throws {
         guard let record = store.record(id: machineID) else { throw LocalRepairError.notInstalled }
         guard !isBusy, machine == nil else { throw LocalRepairError.running }
+        let instanceID = try writeSeed(for: record)
+        state = .stopped
+        lastSeedInstanceID = instanceID
+    }
+
+    /// Builds the machine's seed from its record, its password and the app's copy of the config, and
+    /// returns the instance id it was given. Written on every start, so the config the editor holds is
+    /// the one the guest boots with.
+    @discardableResult
+    private func writeSeed(for record: LocalMachineRecord) throws -> String {
         guard let password = LocalMachineSecret.password(id: record.id) else {
             throw LocalRepairError.noPassword
         }
@@ -300,7 +323,8 @@ final class LocalMachineHost {
             flavour: record.flavour,
             port: record.guestPort,
             password: password,
-            username: record.username
+            username: record.username,
+            configFile: configText(for: record.id)
         )
         let instanceID = "\(record.id)-\(UUID().uuidString)"
         let metaData = GuestProvisioning.metaData(
@@ -319,12 +343,57 @@ final class LocalMachineHost {
         guard written.count == seed.count, written.range(of: Data(instanceID.utf8)) != nil else {
             throw LocalRepairError.seedNotWritten
         }
-        state = .stopped
-        lastSeedInstanceID = instanceID
         LocalLog.write(
-            "rewrote the seed for \(record.id): \(written.count) bytes, instance \(instanceID)"
+            "wrote the seed for \(record.id): \(written.count) bytes, instance \(instanceID)"
         )
+        return instanceID
     }
+
+    /// Changes the port a stopped machine is reached on. The address a client was paired with moves
+    /// with it, so the pairing card shows the new one.
+    func setHostPort(_ port: Int, machineID: String) throws {
+        guard let record = store.record(id: machineID) else { throw LocalRepairError.notInstalled }
+        guard !isBusy, machine == nil else { throw LocalPortError.running }
+        guard LocalPortAllocator.isValid(port: port) else { throw LocalPortError.outOfRange }
+        guard !store.records.contains(where: { $0.id != machineID && $0.hostPort == port }) else {
+            throw LocalPortError.takenByAnotherMachine
+        }
+        var updated = record
+        updated.hostPort = port
+        store.upsert(updated)
+        refreshMachines()
+    }
+
+    // MARK: - The config editor's file
+
+    /// What the editor shows: the app's copy, or nil when the guest keeps its own config.
+    func configText(for machineID: String) -> String? {
+        guard let data = try? Data(contentsOf: LocalMachineFiles(id: machineID).configFile) else {
+            return nil
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Where the guest file lives, for the editor's subtitle.
+    func configPath(for record: LocalMachineRecord) -> String {
+        GuestProvisioning.configPath(account: GuestProvisioning.accountName)
+    }
+
+    /// Stores the document and, when the machine is stopped, rewrites its seed so the next start
+    /// boots with it. An empty document removes the app's copy, so the image's own config is used.
+    func saveConfig(_ text: String, machineID: String) throws {
+        guard let record = store.record(id: machineID) else { throw LocalRepairError.notInstalled }
+        let files = LocalMachineFiles(id: record.id)
+        if text.isEmpty {
+            try? FileManager.default.removeItem(at: files.configFile)
+        } else {
+            try Data(text.utf8).write(to: files.configFile, options: .atomic)
+        }
+        guard !isBusy, machine == nil else { return }
+        try writeSeed(for: record)
+        lastSeedInstanceID = nil
+    }
+
 
     /// Deletes a machine's files, its record and its secret.
     func remove(machineID: String) {
@@ -503,6 +572,24 @@ final class LocalMachineHost {
               )
         else { return nil }
         return try? await ConnectionProbeService().probe(connection: connection)
+    }
+}
+
+/// Why a port cannot be given to a machine: each one is something the editor can say.
+nonisolated enum LocalPortError: Error, Equatable, LocalizedError {
+    case outOfRange
+    case running
+    case takenByAnotherMachine
+
+    var errorDescription: String? {
+        switch self {
+        case .outOfRange:
+            "Use a port between 1024 and 65535: the system keeps the ones below that for itself."
+        case .running:
+            "Stop the machine first: its address changes while it runs."
+        case .takenByAnotherMachine:
+            "Another machine in this app already uses that port."
+        }
     }
 }
 

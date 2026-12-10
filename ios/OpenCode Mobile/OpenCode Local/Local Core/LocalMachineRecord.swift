@@ -28,7 +28,9 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     var flavour: GuestServerSettings.Flavour
     /// The port the server listens on inside the guest.
     var guestPort: Int
-    /// The port the engine forwards it to on the device, where the app connects.
+    /// The port the engine forwards it to on the device, where the app connects. Chosen once, when
+    /// the machine is installed, and never moved afterwards: the address a Connection Profile was
+    /// paired with has to keep working.
     var hostPort: Int
     var username: String
     var installedAt: Date
@@ -69,6 +71,10 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     }
 
     static let defaultGuestPort = 4096
+
+    /// New machines forward to the same number inside and out, so the address is the one every other
+    /// opencode server uses and a profile survives a reinstall.
+    static let defaultHostPort = defaultGuestPort
 }
 
 
@@ -104,7 +110,7 @@ extension LocalMachineRecord {
             ?? .official
         guestPort = try container.decodeIfPresent(Int.self, forKey: .guestPort)
             ?? Self.defaultGuestPort
-        hostPort = try container.decodeIfPresent(Int.self, forKey: .hostPort) ?? Self.defaultGuestPort
+        hostPort = try container.decodeIfPresent(Int.self, forKey: .hostPort) ?? Self.defaultHostPort
         username = try container.decodeIfPresent(String.self, forKey: .username) ?? "opencode"
         installedAt = try container.decodeIfPresent(Date.self, forKey: .installedAt) ?? Date()
         lastBootedAt = try container.decodeIfPresent(Date.self, forKey: .lastBootedAt)
@@ -127,6 +133,8 @@ nonisolated struct LocalMachineFiles: Sendable {
     var initrd: URL { directory.appending(path: "initrd.img") }
     var rootDisk: URL { directory.appending(path: "root.img") }
     var seedDisk: URL { directory.appending(path: "seed.img") }
+    /// The app's own copy of the guest's `opencode.jsonc`, written into the seed on every start.
+    var configFile: URL { directory.appending(path: "opencode.jsonc") }
     /// Where a download lands before it is verified and put where it belongs.
     var partialDownload: URL { directory.appending(path: "part.download") }
 
@@ -288,11 +296,18 @@ nonisolated enum LocalMachineSecret {
     }
 }
 
-/// A host port nothing is listening on, for a machine's forwarded server.
+/// The loopback port a machine's forwarded server is reached on.
 nonisolated enum LocalPortAllocator {
     /// Whether `port` can be bound on the loopback interface right now. A machine keeps its port
     /// across launches, and another app may have taken it in between; the engine skips a forward it
-    /// cannot bind rather than failing, so this is the check that turns that into a new port.
+    /// cannot bind rather than failing, so this is the check that turns that into a reason the
+    /// machine cannot start instead of a server that is silently unreachable.
+    /// Whether a person may choose this port. Anything under 1024 is left to the system, and the
+    /// number has to fit the field the engine forwards with.
+    static func isValid(port: Int) -> Bool {
+        (1024...Int(UInt16.max)).contains(port)
+    }
+
     static func isFree(port: Int) -> Bool {
         guard port > 0, port <= Int(UInt16.max) else { return false }
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)
@@ -312,30 +327,4 @@ nonisolated enum LocalPortAllocator {
         return bound == 0
     }
 
-    /// Asks the system for a free port by binding one and letting it go again. The engine takes the
-    /// port when the machine starts, a moment later; a port taken in between shows up as the server
-    /// being unreachable, which the machine view reports and a retry fixes.
-    static func freePort() -> Int {
-        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { return 4096 }
-        defer { close(descriptor) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        address.sin_port = 0
-        let bound = withUnsafePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
-                bind(descriptor, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bound == 0 else { return 4096 }
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let named = withUnsafeMutablePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
-                getsockname(descriptor, sockaddrPointer, &length)
-            }
-        }
-        guard named == 0 else { return 4096 }
-        return Int(UInt16(bigEndian: address.sin_port))
-    }
 }

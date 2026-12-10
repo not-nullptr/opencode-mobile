@@ -124,7 +124,11 @@ jobs:
           cat > "$work/main.swift" <<'SWIFT'
           import Foundation
 
-          let settings = GuestServerSettings(flavour: .ocd, password: "test-password")
+          let settings = GuestServerSettings(
+              flavour: .ocd,
+              password: "test-password",
+              configFile: "// written by the harness"
+          )
           FileManager.default.createFile(
               atPath: "bootstrap.sh",
               contents: Data(GuestProvisioning.bootstrapScript(settings: settings).utf8)
@@ -205,6 +209,17 @@ jobs:
             echo "ocd log:"; tail -20 /root/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /root"
             tail -20 /home/agent/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /home/agent"
           ' || true
+          echo "--- the config editor's file ---"
+          docker exec guest bash -c '
+            test -f /home/agent/.config/opencode/opencode.jsonc || {
+              echo "::error::the guest has no opencode.jsonc"; exit 1;
+            }
+            grep -q "written by the harness" /home/agent/.config/opencode/opencode.jsonc || {
+              echo "::error::the guest's opencode.jsonc is not the app's document"; exit 1;
+            }
+            ls -l /home/agent/.config/opencode/opencode.jsonc
+            cat /home/agent/.config/opencode/opencode.jsonc
+          '
           echo "--- what the server was given ---"
           docker exec guest bash -c 'cat /etc/opencode-local/server.env 2>/dev/null; echo "--- unit ---"; cat /etc/systemd/system/opencode-server.service 2>/dev/null' || true
           echo "--- does it ever listen? ---"

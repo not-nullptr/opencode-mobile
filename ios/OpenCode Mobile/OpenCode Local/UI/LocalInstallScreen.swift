@@ -24,6 +24,14 @@ struct LocalInstallScreen: View {
 
     private var cpuRange: ClosedRange<Int> { LocalVMOptions.cpuRange() }
 
+    /// Keeps the port a number in range: a rejected keystroke leaves the last good value.
+    private var portBinding: Binding<Int> {
+        Binding(
+            get: { preferences.hostPort },
+            set: { if LocalPortAllocator.isValid(port: $0) { preferences.hostPort = $0 } }
+        )
+    }
+
     private var diskChoices: [Int] {
         guard let image = selectedImage else { return LocalVMOptions.diskChoicesGB }
         return LocalVMOptions.diskChoices(
@@ -187,10 +195,25 @@ struct LocalInstallScreen: View {
                     Text(flavour.title).tag(flavour)
                 }
             }
+            LabeledContent("Port") {
+                TextField("4096", value: portBinding, format: .number)
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+            }
+            LabeledContent("Address") {
+                Text("http://127.0.0.1:\(preferences.hostPort)/")
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
         } header: {
             Text("Server")
         } footer: {
-            Text(preferences.flavour.explanation)
+            Text(
+                preferences.flavour.explanation
+                    + " The port is where a client app reaches it on this device, 1024 to 65535; "
+                    + "it stays the machine's, so a paired profile keeps working."
+            )
         }
     }
 
@@ -325,6 +348,8 @@ struct LocalInstallScreen: View {
             cpuCount: preferences.cpuCount,
             perCoreRegion: preferences.perCoreRegion,
             flavour: preferences.flavour,
+            hostPort: LocalPortAllocator.isValid(port: preferences.hostPort)
+                ? preferences.hostPort : LocalMachineRecord.defaultHostPort,
             serverPassword: LocalMachineSecret.generate()
         )
         do {

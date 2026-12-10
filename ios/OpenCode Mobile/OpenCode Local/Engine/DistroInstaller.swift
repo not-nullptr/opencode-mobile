@@ -12,6 +12,8 @@ nonisolated struct LocalInstallPlan: Sendable {
     var cpuCount: Int
     var perCoreRegion: PerCoreRegionSize
     var flavour: GuestServerSettings.Flavour
+    /// The loopback port the guest's server is forwarded to. Fixed for the life of the machine.
+    var hostPort: Int
     /// The password the guest's server is started with, already generated.
     var serverPassword: String
 }
@@ -177,7 +179,7 @@ final class DistroInstaller {
             perCoreRegionMB: plan.perCoreRegion.rawValue,
             flavour: plan.flavour,
             guestPort: LocalMachineRecord.defaultGuestPort,
-            hostPort: LocalPortAllocator.freePort(),
+            hostPort: plan.hostPort,
             username: ConnectionProfile.defaultUsername,
             installedAt: Date(),
             lastBootedAt: nil
