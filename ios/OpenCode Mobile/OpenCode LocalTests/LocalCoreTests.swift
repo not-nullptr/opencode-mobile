@@ -300,7 +300,7 @@ struct AddressAndConfigTests {
         )
         #expect(text.contains("readonly CONFIG_FILE_B64=''"))
         // The script always has the step; what gates it is the empty document.
-        #expect(text.contains('if [ -n "$CONFIG_FILE_B64" ]; then'))
+        #expect(text.contains("emit_config || true"))
     }
 }
 
