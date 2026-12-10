@@ -34,6 +34,48 @@ nonisolated struct LocalMachineRecord: Codable, Equatable, Identifiable, Sendabl
     var installedAt: Date
     var lastBootedAt: Date?
 
+    /// Decodes a record written by any version of the app.
+    ///
+    /// The record grew as the feature did — the flavour, the CPU count, the per-CPU region and the
+    /// command line were all added after the first installs — and a single missing key used to lose
+    /// every machine with it, which showed the install screen while the disks sat there. Only the id
+    /// is required, because that is what the files are named after; everything else has a default.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        guard !id.isEmpty else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .id,
+                in: container,
+                debugDescription: "A machine record without an id names no files."
+            )
+        }
+        self.id = id
+        imageID = try container.decodeIfPresent(String.self, forKey: .imageID) ?? id
+        distroName = try container.decodeIfPresent(String.self, forKey: .distroName) ?? "Linux"
+        version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
+        cmdline = try container.decodeIfPresent(String.self, forKey: .cmdline) ?? ""
+        memoryGB = try container.decodeIfPresent(Int.self, forKey: .memoryGB)
+            ?? LocalVMOptions.defaultMemoryGB
+        diskGB = try container.decodeIfPresent(Int.self, forKey: .diskGB)
+            ?? LocalVMOptions.defaultDiskGB
+        cpuCount = try container.decodeIfPresent(Int.self, forKey: .cpuCount)
+        perCoreRegionMB = try container.decodeIfPresent(Int.self, forKey: .perCoreRegionMB)
+        flavour = try container.decodeIfPresent(GuestServerSettings.Flavour.self, forKey: .flavour)
+            ?? .official
+        guestPort = try container.decodeIfPresent(Int.self, forKey: .guestPort)
+            ?? Self.defaultGuestPort
+        hostPort = try container.decodeIfPresent(Int.self, forKey: .hostPort) ?? Self.defaultGuestPort
+        username = try container.decodeIfPresent(String.self, forKey: .username) ?? "opencode"
+        installedAt = try container.decodeIfPresent(Date.self, forKey: .installedAt) ?? Date()
+        lastBootedAt = try container.decodeIfPresent(Date.self, forKey: .lastBootedAt)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, imageID, distroName, version, cmdline, memoryGB, diskGB, cpuCount
+        case perCoreRegionMB, flavour, guestPort, hostPort, username, installedAt, lastBootedAt
+    }
+
     /// The CPUs to start with.
     var cpus: Int { cpuCount ?? min(4, max(1, ProcessInfo.processInfo.activeProcessorCount - 1)) }
 
@@ -114,15 +156,30 @@ final class LocalMachineStore {
     private let defaults: UserDefaults
     private(set) var records: [LocalMachineRecord] = []
 
+    /// One element of the saved array, which keeps the rest when a single record is unreadable.
+    private struct DecodedRecord: Decodable {
+        let record: LocalMachineRecord?
+
+        init(from decoder: any Decoder) throws {
+            record = try? LocalMachineRecord(from: decoder)
+        }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         removeRecordsWithoutFiles()
-        if let data = defaults.data(forKey: Self.defaultsKey),
-           let saved = try? JSONDecoder().decode([LocalMachineRecord].self, from: data) {
-            // A record whose files are gone is one the system reclaimed; keeping it would offer a
-            // machine that cannot boot.
-            records = saved.filter { LocalMachineFiles(id: $0.id).exists }
+        guard let data = defaults.data(forKey: Self.defaultsKey), !data.isEmpty else { return }
+        let saved = (try? JSONDecoder().decode([DecodedRecord].self, from: data))?
+            .compactMap(\.record) ?? []
+        if saved.isEmpty {
+            // Saved bytes that decode to nothing is a different problem from no machines at all,
+            // and the log is where the difference is visible.
+            LocalLog.write("saved machine records could not be read; showing no machines")
+            return
         }
+        // A record whose files are gone is one the system reclaimed; keeping it would offer a
+        // machine that cannot boot.
+        records = saved.filter { LocalMachineFiles(id: $0.id).exists }
     }
 
     func record(id: String) -> LocalMachineRecord? {

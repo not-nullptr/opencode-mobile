@@ -14,7 +14,7 @@ struct LocalMachineScreen: View {
     @State private var isShowingSettings = false
     @State private var isShowingConsole = false
     @State private var isConfirmingDelete = false
-    @State private var isShowingPairingHelp = false
+    @State private var didCopyAddress = false
 
     private var isRunning: Bool { host.state.isRunning || host.state == .booting }
 
@@ -280,16 +280,23 @@ struct LocalMachineScreen: View {
     private var bottomBar: some View {
         HStack(spacing: 12) {
             if host.state.isRunning {
-                // The point of the whole app: hand the machine to opencode and get out of the way.
+                // The next step after this screen is another app, and this app cannot open it for
+                // you: LiveContainer starts apps by its own list, not by URL. So hand over the one
+                // thing that screen needs, the address, and say plainly that leaving is safe.
                 Button {
-                    handOff()
+                    UIPasteboard.general.string = host.baseURL(for: machine)
+                    didCopyAddress = true
                 } label: {
-                    Label("Open opencode", systemImage: "arrow.up.forward.app")
-                        .frame(maxWidth: .infinity)
+                    Label(
+                        didCopyAddress ? "Address copied" : "Copy address",
+                        systemImage: didCopyAddress ? "checkmark" : "doc.on.doc"
+                    )
+                    .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
+                .disabled(didCopyAddress)
             } else if isRunning {
                 Button(role: .destructive) {
                     host.stop()
@@ -304,8 +311,6 @@ struct LocalMachineScreen: View {
                 Button {
                     host.start(machineID: machine.id)
                 } label: {
-                    // A start without JIT ends the app, and the next launch says so; the flags
-                    // wobble while a provider attaches, so they do not block the button.
                     Label("Start", systemImage: "play.circle")
                         .frame(maxWidth: .infinity)
                 }
@@ -318,6 +323,7 @@ struct LocalMachineScreen: View {
             if host.state.isRunning {
                 Button(role: .destructive) {
                     host.stop()
+                    didCopyAddress = false
                 } label: {
                     Image(systemName: "stop.circle").font(.body)
                 }
@@ -341,24 +347,6 @@ struct LocalMachineScreen: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .background(.bar)
-        .alert("Pair it by hand", isPresented: $isShowingPairingHelp) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(
-                "Nothing on this device takes a pairing link yet. Scan the code above from opencode "
-                    + "mobile's pairing scanner, or copy the address and password into a Connection "
-                    + "Profile."
-            )
-        }
-    }
-
-    /// Opens the machine in the opencode app when iOS says something can take the link.
-    private func handOff() {
-        if let url = host.storeAppURL(for: machine), UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url)
-        } else {
-            isShowingPairingHelp = true
-        }
     }
 
     // MARK: - Values

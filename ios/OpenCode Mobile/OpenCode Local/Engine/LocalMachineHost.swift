@@ -426,15 +426,6 @@ final class LocalMachineHost {
         }
     }
 
-    /// The address a client app opens: the same payload the pairing QR carries, as a link.
-    ///
-    /// Nothing declares the scheme yet, so the screen only offers it when iOS says something can
-    /// take it, and shows the code otherwise.
-    func storeAppURL(for record: LocalMachineRecord) -> URL? {
-        guard let payload = pairingPayload(for: record) else { return nil }
-        return LocalPairingLink.url(payload: payload)
-    }
-
     /// Asks the server whether it is there, through the kit's own detection so the app also learns
     /// which protocol it speaks.
     private func probe(_ record: LocalMachineRecord) async -> ServerProtocol? {

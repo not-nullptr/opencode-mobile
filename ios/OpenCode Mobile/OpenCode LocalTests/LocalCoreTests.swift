@@ -115,6 +115,25 @@ struct LocalVMOptionsTests {
         #expect(record.regionBytes == 288 << 20)
     }
 
+    @Test("A record missing every optional field still decodes, so a machine is never lost")
+    func recordFromAnyVersionDecodes() throws {
+        let minimal = try JSONDecoder().decode(
+            LocalMachineRecord.self,
+            from: Data("{\"id\":\"t\"}".utf8)
+        )
+        #expect(minimal.id == "t")
+        #expect(minimal.memoryGB == LocalVMOptions.defaultMemoryGB)
+        #expect(minimal.flavour == .official)
+        #expect(minimal.guestPort == LocalMachineRecord.defaultGuestPort)
+    }
+
+    @Test("A record with no id is refused: the id names its files")
+    func recordWithoutIDFails() {
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(LocalMachineRecord.self, from: Data("{}".utf8))
+        }
+    }
+
     @Test("A record from before the region became per-CPU still decodes, with the default")
     func legacyRecordDecodes() throws {
         let json = """
@@ -206,13 +225,6 @@ struct GuestBootstrapTests {
         #expect(text.contains("| sed 's/[[:cntrl:]]//g' | cut -c1-120"))
     }
 
-    @Test("The link and the code carry the same payload")
-    func pairingLinkMatchesTheCode() {
-        let payload = "{\"urls\":[\"http://127.0.0.1:49152/\"],\"username\":\"opencode\",\"password\":\"test\"}"
-        let url = LocalPairingLink.url(payload: payload)
-        #expect(url?.scheme == "opencode")
-        #expect(url?.host == "pair")
-        let components = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         #expect(components?.queryItems?.first?.value == payload)
     }
 

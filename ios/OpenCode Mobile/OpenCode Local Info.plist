@@ -18,10 +18,6 @@
 	     a launch that goes wrong can be read off the device instead of guessed at. -->
 	<key>UIFileSharingEnabled</key>
 	<true/>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>opencode</string>
-	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<!-- An audio session that plays silence keeps the process (and so the guest) alive when the app
