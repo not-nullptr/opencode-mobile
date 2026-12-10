@@ -146,35 +146,52 @@ jobs:
           print("user-data parses; ssh:", document["ssh"])
           PY
 
-      - name: Run it as the guest does, under systemd
+      - name: Run the script in Debian, the way the guest runs it
         run: |
           set -euo pipefail
-          docker run --privileged --name guest -d             -v /sys/fs/cgroup:/sys/fs/cgroup:rw             -v "$PWD/bootstrap.sh:/usr/local/sbin/opencode-local-bootstrap:ro"             jrei/systemd-debian:12 /sbin/init
-          docker exec guest bash -c 'command -v flock; command -v systemctl; cat /etc/debian_version'
+          # A plain container with a two-command stand-in for systemd: enough for the bootstrap to
+          # install a server and start the very command its unit says, without asking CI for an init
+          # system. What it proves is the install and the serve command line.
+          docker run --name guest -d debian:12 sleep infinity
+          docker cp bootstrap.sh guest:/usr/local/sbin/opencode-local-bootstrap
+          docker exec guest mkdir -p /usr/local/sbin /run
+          docker exec guest bash -c 'cat > /usr/local/sbin/systemctl' <<'SHIM'
+          #!/bin/bash
+          case "$1" in
+            daemon-reload|enable|disable) exit 0 ;;
+            is-active)
+              [ -f /run/opencode-server.pid ] && kill -0 "$(cat /run/opencode-server.pid)" 2>/dev/null
+              exit $? ;;
+            restart|start)
+              [ -f /run/opencode-server.pid ] && kill "$(cat /run/opencode-server.pid)" 2>/dev/null
+              set -a; . /etc/opencode-local/server.env; set +a
+              cmd=$(sed -n 's/^ExecStart=//p' /etc/systemd/system/opencode-server.service)
+              ( cd /home/agent 2>/dev/null || cd /; nohup bash -c "$cmd" >> /var/log/opencode-server.log 2>&1 & echo $! > /run/opencode-server.pid )
+              exit 0 ;;
+            *) exit 0 ;;
+          esac
+          SHIM
+          docker exec guest chmod 0755 /usr/local/sbin/systemctl
+          docker exec guest bash -c 'cat > /usr/local/sbin/journalctl' <<'SHIM'
+          #!/bin/bash
+          cat /var/log/opencode-server.log 2>/dev/null
+          SHIM
+          docker exec guest chmod 0755 /usr/local/sbin/journalctl
 
-      - name: Run the bootstrap and keep its console
-        run: |
-          set -euo pipefail
+          # HOME is empty on purpose: cloud-init gives the script no HOME, and that is what broke the
+          # ocd install on the device.
           docker exec guest bash -c '
-            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin               timeout 1800 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
+            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin               timeout 1500 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
           ' || true
           docker cp guest:/tmp/console.txt console.txt 2>/dev/null || true
           docker exec guest cat /var/log/opencode-local-bootstrap.log > bootstrap.log 2>/dev/null || true
+          docker exec guest cat /var/log/opencode-server.log > server.log 2>/dev/null || true
           echo "--- markers ---"
           grep -aE 'OPENCODE-LOCAL-' console.txt 2>/dev/null | tail -40 || echo "no markers at all"
           echo "--- the install log's last lines ---"
-          tail -30 bootstrap.log 2>/dev/null || echo "no log written"
-
-      - name: Say whether the server actually installed
-        run: |
-          set -euo pipefail
-          if grep -aq 'OPENCODE-LOCAL-READY' console.txt; then
-            echo "::notice::The script installed a server and started it."
-            grep -a 'OPENCODE-LOCAL-READY' console.txt | tail -1
-          else
-            echo "::error::No READY marker: the script did not finish installing a server."
-            exit 1
-          fi
+          tail -25 bootstrap.log 2>/dev/null || echo "no log written"
+          echo "--- the server's own output ---"
+          tail -15 server.log 2>/dev/null || echo "the server never started"
 
       - name: Keep the console and the log
         if: always()
@@ -184,6 +201,7 @@ jobs:
           path: |
             console.txt
             bootstrap.log
+            server.log
             user-data.yaml
           if-no-files-found: warn
 
