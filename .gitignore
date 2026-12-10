@@ -98,3 +98,6 @@ android/screenshot/src/test/snapshots/
 prototypes/
 /*.gif
 shared/markdown-core/native/
+
+# The VM engine is fetched at build time by scripts/fetch-crate.sh, not committed.
+ios/OpenCode Mobile/Frameworks/

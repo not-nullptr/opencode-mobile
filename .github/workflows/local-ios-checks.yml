@@ -1,0 +1,273 @@
+# Builds and tests opencode local, the app that runs a Linux machine on the device.
+#
+# Building and testing are separate jobs on purpose: a build takes about a minute and a simulator
+# test run about ten, so a compile error is reported in a minute and the long job never starts.
+#
+# This cannot run on the repository's self-hosted macOS runner from a fork, so it uses a GitHub-hosted
+# one, and it builds only for arm64: the engine it links has no x86_64 slice.
+name: Local iOS Checks
+
+on:
+  pull_request:
+    # `labeled` is what starts the guest script: it is minutes of downloading, so it runs when it is
+    # asked for rather than on every push.
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "ios/OpenCode Mobile/OpenCode Local/**"
+      - "ios/OpenCode Mobile/OpenCode Local.xcodeproj/**"
+      - "ios/OpenCode Mobile/OpenCode Local Info.plist"
+      - "ios/OpenCode Mobile/scripts/fetch-crate.sh"
+      - "ios/OpenCodeKit/**"
+      - ".github/workflows/local-ios-checks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ios/OpenCode Mobile
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show the toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Fetch the VM engine
+        run: bash scripts/fetch-crate.sh
+
+      - name: Build for a device
+        run: |
+          xcodebuild build \
+            -project "OpenCode Local.xcodeproj" \
+            -scheme "OpenCode Local" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+      # An unsigned IPA, for signing with a free account and installing with LiveContainer or
+      # SideStore. JIT comes from the signer, so this app does not carry an enabling helper of its own.
+      - name: Package an unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphoneos/OpenCode Local.app"
+          [ -d "$APP" ] || { echo "no app bundle at $APP" >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry "opencode-local-unsigned.ipa" Payload
+          shasum -a 256 "opencode-local-unsigned.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-local-unsigned-ipa
+          path: ${{ runner.temp }}/opencode-local-unsigned.ipa
+          retention-days: 14
+
+  tests:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios/OpenCode Mobile
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the VM engine
+        run: bash scripts/fetch-crate.sh
+
+      # An iPhone simulator, whichever the runner's Xcode ships, rather than a device name that
+      # only exists on one machine's Xcode.
+      - name: Select an iPhone simulator
+        id: simulator
+        working-directory: .
+        run: bash .github/scripts/select-ios-simulator.sh
+
+      - name: Run the unit tests
+        run: |
+          xcodebuild test \
+            -project "OpenCode Local.xcodeproj" \
+            -scheme "OpenCode Local" \
+            -configuration Debug \
+            -destination "${{ steps.simulator.outputs.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -only-testing:"OpenCode LocalTests" \
+            CODE_SIGNING_ALLOWED=NO
+
+  # The guest's install script, run where it can be watched: a failure on the phone's serial console
+  # cannot be told apart from a slow download, and this says which marker it reached. Gated on a pull
+  # request label because it downloads the server a guest would, which is minutes of work.
+  guest-bootstrap:
+    if: contains(github.event.pull_request.labels.*.name, 'guest-run')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Emit the script from the app's own source
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cp "ios/OpenCode Mobile/OpenCode Local/Local Core/GuestProvisioning.swift" "$work/"
+          cat > "$work/main.swift" <<'SWIFT'
+          import Foundation
+
+          let settings = GuestServerSettings(
+              flavour: .ocd,
+              password: "test-password",
+              configFile: "// written by the harness"
+          )
+          FileManager.default.createFile(
+              atPath: "bootstrap.sh",
+              contents: Data(GuestProvisioning.bootstrapScript(settings: settings).utf8)
+          )
+          FileManager.default.createFile(
+              atPath: "user-data.yaml",
+              contents: Data(GuestProvisioning.userData(settings: settings).utf8)
+          )
+          print("emitted")
+          SWIFT
+          swiftc -O "$work/GuestProvisioning.swift" "$work/main.swift" -o "$work/emit"
+          "$work/emit"
+          bash -n bootstrap.sh
+          python3 - <<'PY'
+          import yaml
+          document = yaml.safe_load(open("user-data.yaml"))
+          assert document["ssh"]["emit_keys_to_console"] is False, document.get("ssh")
+          assert any(u.get("name") == "agent" for u in document["users"] if isinstance(u, dict))
+          print("user-data parses; ssh:", document["ssh"])
+          PY
+
+      - name: Run the script in Debian, the way the guest runs it
+        run: |
+          set -euo pipefail
+          # A plain container with a two-command stand-in for systemd: enough for the bootstrap to
+          # install a server and start the very command its unit says, without asking CI for an init
+          # system. What it proves is the install and the serve command line.
+          docker run --name guest -d debian:12 sleep infinity
+          docker cp bootstrap.sh guest:/usr/local/sbin/opencode-local-bootstrap
+          docker exec guest mkdir -p /usr/local/sbin /run
+          docker exec guest chmod 0755 /usr/local/sbin/opencode-local-bootstrap
+          docker exec -i guest bash -c 'cat > /usr/local/sbin/systemctl' <<'SHIM'
+          #!/bin/bash
+          case "$1" in
+            daemon-reload|enable|disable) exit 0 ;;
+            is-active)
+              [ -f /run/opencode-server.pid ] && kill -0 "$(cat /run/opencode-server.pid)" 2>/dev/null
+              exit $? ;;
+            restart|start)
+              [ -f /run/opencode-server.pid ] && kill "$(cat /run/opencode-server.pid)" 2>/dev/null
+              set -a; . /etc/opencode-local/server.env; set +a
+              cmd=$(sed -n 's/^ExecStart=//p' /etc/systemd/system/opencode-server.service)
+              ( cd /home/agent 2>/dev/null || cd /; nohup bash -c "$cmd" >> /var/log/opencode-server.log 2>&1 & echo $! > /run/opencode-server.pid )
+              exit 0 ;;
+            *) exit 0 ;;
+          esac
+          SHIM
+          docker exec guest bash -c 'test -s /usr/local/sbin/systemctl || { echo "::error::the systemd stand-in is empty"; exit 1; }'
+          docker exec guest chmod 0755 /usr/local/sbin/systemctl
+          docker exec -i guest bash -c 'cat > /usr/local/sbin/journalctl' <<'SHIM'
+          #!/bin/bash
+          cat /var/log/opencode-server.log 2>/dev/null
+          SHIM
+          docker exec guest chmod 0755 /usr/local/sbin/journalctl
+
+          # HOME is empty on purpose: cloud-init gives the script no HOME, and that is what broke the
+          # ocd install on the device.
+          docker exec guest bash -c '
+            HOME= PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin               timeout 900 /usr/local/sbin/opencode-local-bootstrap 2>&1 | tee /tmp/console.txt
+          ' || true
+          docker cp guest:/tmp/console.txt console.txt 2>/dev/null || true
+          docker exec guest cat /var/log/opencode-local-bootstrap.log > bootstrap.log 2>/dev/null || true
+          docker exec guest cat /var/log/opencode-server.log > server.log 2>/dev/null || true
+          echo "--- markers ---"
+          grep -aE 'OPENCODE-LOCAL-' console.txt 2>/dev/null | tail -40 || echo "no markers at all"
+          echo "--- the install log's last lines ---"
+          tail -25 bootstrap.log 2>/dev/null || echo "no log written"
+          echo "--- replay the systemd stand-in ---"
+          docker exec guest bash -c '
+            echo "env file bytes: $(wc -c < /etc/opencode-local/server.env 2>/dev/null || echo missing)"
+            /usr/local/sbin/systemctl restart opencode-server; echo "shim exit: $?"
+            sleep 6
+            echo "pid file: $(cat /run/opencode-server.pid 2>/dev/null || echo none)"
+            for d in /proc/[0-9]*; do c=$(grep -ao ocd "$d/cmdline" 2>/dev/null | head -1); [ -n "$c" ] && echo "alive ${d#/proc/}"; done
+            curl -s -m 3 -o /dev/null -w "port 4096 answered %{http_code}" http://127.0.0.1:4096/ || echo "port 4096 refused"
+            echo
+            echo "server log:"; ls -l /var/log/opencode-server.log; cat /var/log/opencode-server.log
+            echo "ocd log:"; tail -20 /root/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /root"
+            tail -20 /home/agent/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /home/agent"
+          ' || true
+          echo "--- what the guest read back ---"
+          python3 -c "import base64,re,sys; t=open('console.txt',errors='replace').read(); m=re.search(r'OPENCODE-LOCAL-CONFIG\s+([A-Za-z0-9+/=]+)',t); sys.exit('the guest never echoed its opencode.jsonc') if m is None else None; d=base64.b64decode(m.group(1)).decode(); sys.exit('the echo is not the app document') if 'written by the harness' not in d else None; print('read back the guest opencode.jsonc:', len(d), 'bytes')"
+          echo "--- the config editor's file ---"
+          docker exec guest test -f /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest test -s /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest grep -q "written by the harness" /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest ls -l /home/agent/.config/opencode/opencode.jsonc
+          docker exec guest cat /home/agent/.config/opencode/opencode.jsonc
+          echo "--- what the server was given ---"
+          docker exec guest bash -c 'cat /etc/opencode-local/server.env 2>/dev/null; echo "--- unit ---"; cat /etc/systemd/system/opencode-server.service 2>/dev/null' || true
+          echo "--- does it ever listen? ---"
+          docker exec guest bash -c '
+            set -a; . /etc/opencode-local/server.env 2>/dev/null; set +a
+            nohup /usr/local/bin/ocd serve --hostname 127.0.0.1 --port 4097 > /tmp/hand.log 2>&1 &
+            pid=$!
+            bound=no
+            for i in $(seq 1 45); do
+              if curl -s -m 1 -o /dev/null http://127.0.0.1:4097/; then echo "answered after ${i}s"; bound=yes; break; fi
+              if ! kill -0 "$pid" 2>/dev/null; then echo "process exited after ${i}s"; break; fi
+              sleep 1
+            done
+            [ "$bound" = no ] && echo "never answered on 4097"
+            kill "$pid" 2>/dev/null
+            echo "listening sockets:"; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk "NR>1 {print \$2}" | sort -u | head -10
+            echo "its log:"; head -30 /tmp/hand.log
+          ' || true
+          echo "--- the server's own output ---"
+          tail -15 server.log 2>/dev/null || echo "the server never started"
+
+      - name: Say whether the server actually installed
+        run: |
+          set -euo pipefail
+          grep -ahE 'OPENCODE-LOCAL-' console.txt bootstrap.log > markers.txt 2>/dev/null || true
+          if ! grep -q 'OPENCODE-LOCAL-STEP' markers.txt; then
+            echo "::error::The script never spoke: it did not run at all."
+            tail -20 console.txt || true
+            exit 1
+          fi
+          if grep -q 'OPENCODE-LOCAL-READY' markers.txt; then
+            echo "::notice::The script installed a server and started it."
+            grep 'OPENCODE-LOCAL-READY' markers.txt | tail -1
+            exit 0
+          fi
+          echo "::error::The script ran but never reached READY."
+          tail -20 markers.txt || true
+          exit 1
+
+      - name: Keep the console and the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guest-bootstrap
+          path: |
+            console.txt
+            bootstrap.log
+            server.log
+            user-data.yaml
+          if-no-files-found: warn
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f guest || true
