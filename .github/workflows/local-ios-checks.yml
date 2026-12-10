@@ -191,6 +191,19 @@ jobs:
           grep -aE 'OPENCODE-LOCAL-' console.txt 2>/dev/null | tail -40 || echo "no markers at all"
           echo "--- the install log's last lines ---"
           tail -25 bootstrap.log 2>/dev/null || echo "no log written"
+          echo "--- replay the systemd stand-in ---"
+          docker exec guest bash -c '
+            echo "env file bytes: $(wc -c < /etc/opencode-local/server.env 2>/dev/null || echo missing)"
+            /usr/local/sbin/systemctl restart opencode-server; echo "shim exit: $?"
+            sleep 6
+            echo "pid file: $(cat /run/opencode-server.pid 2>/dev/null || echo none)"
+            for d in /proc/[0-9]*; do c=$(tr " " " " < "$d/cmdline" 2>/dev/null); case "$c" in *ocd*) echo "alive ${d#/proc/}: $c";; esac; done
+            curl -s -m 3 -o /dev/null -w "port 4096 answered %{http_code}
+" http://127.0.0.1:4096/ || echo "port 4096 refused"
+            echo "server log:"; ls -l /var/log/opencode-server.log; cat /var/log/opencode-server.log
+            echo "ocd log:"; tail -20 /root/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /root"
+            tail -20 /home/agent/.local/state/ocd/log/opencode.log 2>/dev/null || echo "no ocd log under /home/agent"
+          ' || true
           echo "--- what the server was given ---"
           docker exec guest bash -c 'cat /etc/opencode-local/server.env 2>/dev/null; echo "--- unit ---"; cat /etc/systemd/system/opencode-server.service 2>/dev/null' || true
           echo "--- does it ever listen? ---"
